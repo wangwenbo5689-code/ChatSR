@@ -1,0 +1,61 @@
+============================================================
+ChatSR 启动说明（Windows / cmd.exe）
+============================================================
+
+重要参数已集中到项目根目录的 config.ini 文件，改配置无需改代码。
+
+# 1) 设置 DeepSeek API 密钥（推荐用环境变量，避免写进文件泄露）
+set DEEPSEEK_API_KEY=sk-你的DeepSeek密钥
+
+# 2) 进入项目目录
+cd /d E:\chatSR\projects\ChatSR\ChatSR-main
+
+# 3) 安装依赖（首次或依赖变化时执行）
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 3B) GPU 环境必做：Windows 的 PyPI 默认装的是 CPU 版 torch（检索会慢 ~10 倍），
+#     需从 CUDA 源重装 torch，并保证三者版本配对（torch 2.6.0 ↔ torchvision 0.21.0 ↔ torchaudio 2.6.0）：
+.venv\Scripts\python.exe -m pip uninstall -y torch torchvision torchaudio
+.venv\Scripts\python.exe -m pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+#     装完后 config.ini 的 [llm] 段设置 device = cuda（留空则自动探测）
+
+# 4A) 启动服务（推荐：host/port 等全部读 config.ini）
+.venv\Scripts\python.exe -m app.api.fastapi_app
+
+# 4B) 或用 uvicorn 启动（host/port 在此命令里指定；仅本机访问用 127.0.0.1）
+.venv\Scripts\python.exe -m uvicorn app.api.fastapi_app:app --host 127.0.0.1 --port 8000
+
+# 5) 浏览器打开
+http://localhost:8000
+
+
+------------------------------------------------------------
+config.ini 里可改的重要参数（节选）
+------------------------------------------------------------
+[server]    host / port
+[llm]       gen_model_type(deepseek|ollama) / gen_model_name /
+            api_protocol / api_base_url / api_key / api_timeout / ollama_host
+[rerank]    rerank_model_name
+[chunking]  chunk_size / chunk_overlap
+[history]   history_max_turns / history_keep_last_turns
+[retrieval] query_expansion
+[docling]   docling_use_ocr / docling_table_structure
+[storage]   chroma_persist_directory
+
+优先级：命令行参数 > 环境变量 > config.ini > 代码内置默认值。
+临时改用别的配置文件： set CHATSR_CONFIG=D:\path\to\other.ini
+
+
+------------------------------------------------------------
+说明
+------------------------------------------------------------
+- Windows 的虚拟环境可执行文件在 .venv\Scripts\ 下（python.exe），
+  不是 Mac/Linux 的 .venv\bin\python。
+- 默认走 DeepSeek API（openai 兼容协议，模型 deepseek-chat），无需本地 Ollama。
+- 若 .venv\Scripts\python.exe 不存在（.venv 是 Mac 上建的），重建：
+    python -m venv .venv
+    .venv\Scripts\python.exe -m pip install -r requirements.txt
+- 想临时切回本地 Ollama：在 config.ini 把 gen_model_type 改成 ollama，
+  并确保 ollama serve 已启动、已 ollama pull qwen2.5:3b。
+- 注意：重新执行 pip install -r requirements.txt 会把 CUDA 版 torch 覆盖回 CPU 版，
+  之后需重新执行上面的 3B 步骤。可用 python -c "import torch; print(torch.cuda.is_available())" 验证（应输出 True）。

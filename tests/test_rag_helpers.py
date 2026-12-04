@@ -1,7 +1,20 @@
 import unittest
+from types import SimpleNamespace
 
 from app.core.rag_history_manager import RagHistoryManager
 from app.core.rag_query_expander import RagQueryExpander
+
+
+class _FakeChain:
+    """模拟 LCEL 链：只需支持 invoke。"""
+
+    def __init__(self, result: str):
+        self._result = result
+        self.invoke_count = 0
+
+    def invoke(self, _input):
+        self.invoke_count += 1
+        return self._result
 
 
 class RagHistoryManagerTests(unittest.TestCase):
@@ -30,14 +43,18 @@ class RagHistoryManagerTests(unittest.TestCase):
 
 class RagQueryExpanderTests(unittest.TestCase):
     def test_expand_returns_original_query_when_disabled(self):
-        expander = RagQueryExpander(lambda *args, **kwargs: "不会被调用")
+        rewrite_chain = _FakeChain("不会被调用")
+        expander = RagQueryExpander(SimpleNamespace(query_rewrite=rewrite_chain))
 
         self.assertEqual(expander.expand("残差连接是什么", enabled=False), ["残差连接是什么"])
+        self.assertEqual(rewrite_chain.invoke_count, 0)
 
     def test_expand_deduplicates_and_limits_queries(self):
-        expander = RagQueryExpander(
-            lambda *args, **kwargs: "残差连接是什么\n1. 残差连接的作用\n残差连接是什么\n残差连接与跳连的区别\n残差连接对训练稳定性的影响"
+        # RagQueryExpander 经 LCEL 重构后接收 Chains：query_rewrite 链返回原始文本再解析
+        rewrite_chain = _FakeChain(
+            "残差连接是什么\n1. 残差连接的作用\n残差连接是什么\n残差连接与跳连的区别\n残差连接对训练稳定性的影响"
         )
+        expander = RagQueryExpander(SimpleNamespace(query_rewrite=rewrite_chain))
 
         queries = expander.expand("残差连接是什么", enabled=True)
 
@@ -45,6 +62,7 @@ class RagQueryExpanderTests(unittest.TestCase):
             queries,
             ["残差连接是什么", "残差连接的作用", "残差连接与跳连的区别"],
         )
+        self.assertEqual(rewrite_chain.invoke_count, 1)
 
 
 if __name__ == "__main__":

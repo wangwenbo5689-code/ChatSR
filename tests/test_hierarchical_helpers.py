@@ -1,9 +1,12 @@
 import unittest
 
 from app.core.hierarchical_context_builder import ContextBuilder
-from app.core.hierarchical_payload_builder import build_hierarchical_document_payloads, normalize_chunk_items
-from app.core.hierarchical_retriever import BaseCollectionRetriever, HybridRetriever
+from app.core.hierarchical_payload_builder import (
+    build_hierarchical_document_payloads,
+    normalize_chunk_items,
+)
 from app.core.hierarchical_ranking import ResultFuser, ResultReranker
+from app.core.hierarchical_retriever import BaseCollectionRetriever, HybridRetriever
 from app.core.hierarchical_types import FusedResult, RetrievalResult
 
 
@@ -28,15 +31,19 @@ class FakeCollection:
         where_clause = where or _where
         if where_clause:
             allowed_hashes = None
-            doc_hash_clause = where_clause.get("doc_hash") if isinstance(where_clause, dict) else None
+            doc_hash_clause = (
+                where_clause.get("doc_hash") if isinstance(where_clause, dict) else None
+            )
             if isinstance(doc_hash_clause, dict) and "$in" in doc_hash_clause:
                 allowed_hashes = {str(item).lower() for item in doc_hash_clause["$in"]}
             elif isinstance(doc_hash_clause, str):
                 allowed_hashes = {doc_hash_clause.lower()}
             if allowed_hashes is not None:
                 selected_ids = [
-                    record_id for record_id in selected_ids
-                    if str(self.records[record_id]["metadata"].get("doc_hash") or "").lower() in allowed_hashes
+                    record_id
+                    for record_id in selected_ids
+                    if str(self.records[record_id]["metadata"].get("doc_hash") or "").lower()
+                    in allowed_hashes
                 ]
         return {
             "ids": selected_ids,
@@ -81,7 +88,9 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             doc_hash="doc-1",
         )
 
-        self.assertEqual([item["text"] for item in normalized], ["attention residual block", "valid"])
+        self.assertEqual(
+            [item["text"] for item in normalized], ["attention residual block", "valid"]
+        )
         self.assertEqual(normalized[0]["metadata"]["section_title"], "Intro")
         self.assertEqual(normalized[0]["metadata"]["doc_hash"], "doc-1")
         self.assertEqual(normalized[0]["metadata"]["text_content"], "attention residual block")
@@ -95,15 +104,31 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             chunk_items=[
                 {
                     "text": "Abstract: This paper studies real abstract extraction.",
-                    "metadata": {"section_title": "Abstract", "section_hierarchy": "Abstract", "source_type": "text", "page": 1},
+                    "metadata": {
+                        "section_title": "Abstract",
+                        "section_hierarchy": "Abstract",
+                        "source_type": "text",
+                        "page": 1,
+                    },
                 },
                 {
                     "text": "attention residual block",
-                    "metadata": {"section_title": "Intro", "section_hierarchy": "Intro", "source_type": "text", "page": 2},
+                    "metadata": {
+                        "section_title": "Intro",
+                        "section_hierarchy": "Intro",
+                        "source_type": "text",
+                        "page": 2,
+                    },
                 },
                 {
                     "text": "reference entry",
-                    "metadata": {"section_title": "References", "section_hierarchy": "References", "section_type": "references", "source_type": "text", "page": 10},
+                    "metadata": {
+                        "section_title": "References",
+                        "section_hierarchy": "References",
+                        "section_type": "references",
+                        "source_type": "text",
+                        "page": 10,
+                    },
                 },
             ],
         )
@@ -115,8 +140,12 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
         self.assertEqual(payloads["section"]["metadatas"][0]["parent_id"], "doc-1_paper")
         self.assertEqual(payloads["element"]["metadatas"][0]["section_id"], "doc-1_paper_sec_0")
         self.assertEqual(payloads["element"]["metadatas"][0]["parent_id"], "doc-1_paper_sec_0")
-        self.assertEqual(payloads["element"]["documents"][0], "Section: Intro\n\nattention residual block")
-        self.assertEqual(payloads["element"]["metadatas"][0]["text_content"], "attention residual block")
+        self.assertEqual(
+            payloads["element"]["documents"][0], "Section: Intro\n\nattention residual block"
+        )
+        self.assertEqual(
+            payloads["element"]["metadatas"][0]["text_content"], "attention residual block"
+        )
         self.assertEqual(payloads["element"]["ids"][0], "doc-1_paper_sec_0_elem_0")
         paper_doc = payloads["paper"]["documents"][0]
         paper_meta = payloads["paper"]["metadatas"][0]
@@ -140,15 +169,27 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             chunk_items=[
                 {
                     "text": "intro",
-                    "metadata": {"section_title": "Introduction", "section_hierarchy": "Introduction", "page": 1},
+                    "metadata": {
+                        "section_title": "Introduction",
+                        "section_hierarchy": "Introduction",
+                        "page": 1,
+                    },
                 },
                 {
                     "text": "motivation",
-                    "metadata": {"section_title": "Motivation", "section_hierarchy": "Introduction > Motivation", "page": 2},
+                    "metadata": {
+                        "section_title": "Motivation",
+                        "section_hierarchy": "Introduction > Motivation",
+                        "page": 2,
+                    },
                 },
                 {
                     "text": "method",
-                    "metadata": {"section_title": "Method", "section_hierarchy": "Method", "page": 3},
+                    "metadata": {
+                        "section_title": "Method",
+                        "section_hierarchy": "Method",
+                        "page": 3,
+                    },
                 },
             ],
         )
@@ -168,17 +209,29 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             chunk_items=[
                 {
                     "text": "method details",
-                    "metadata": {"section_title": "Method", "section_hierarchy": "Method", "page": 3},
+                    "metadata": {
+                        "section_title": "Method",
+                        "section_hierarchy": "Method",
+                        "page": 3,
+                    },
                 },
                 {
                     "text": "all authors contributed equally",
-                    "metadata": {"section_title": "Author Contributions", "section_hierarchy": "Author Contributions", "page": 9},
+                    "metadata": {
+                        "section_title": "Author Contributions",
+                        "section_hierarchy": "Author Contributions",
+                        "page": 9,
+                    },
                 },
             ],
         )
 
-        self.assertEqual([meta["section_title"] for meta in payloads["section"]["metadatas"]], ["Method"])
-        self.assertEqual([meta["section_title"] for meta in payloads["element"]["metadatas"]], ["Method"])
+        self.assertEqual(
+            [meta["section_title"] for meta in payloads["section"]["metadatas"]], ["Method"]
+        )
+        self.assertEqual(
+            [meta["section_title"] for meta in payloads["element"]["metadatas"]], ["Method"]
+        )
         self.assertEqual(payloads["paper"]["metadatas"][0]["abstract"], "")
         self.assertNotIn("method details", payloads["paper"]["documents"][0])
         self.assertNotIn("all authors", payloads["paper"]["documents"][0])
@@ -190,11 +243,19 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             chunk_items=[
                 {
                     "text": "Abstract -Large language models benefit from retrieval augmentation.",
-                    "metadata": {"section_title": "Demo Paper", "section_hierarchy": "Demo Paper", "page": 1},
+                    "metadata": {
+                        "section_title": "Demo Paper",
+                        "section_hierarchy": "Demo Paper",
+                        "page": 1,
+                    },
                 },
                 {
                     "text": "intro details",
-                    "metadata": {"section_title": "Introduction", "section_hierarchy": "Introduction", "page": 1},
+                    "metadata": {
+                        "section_title": "Introduction",
+                        "section_hierarchy": "Introduction",
+                        "page": 1,
+                    },
                 },
             ],
         )
@@ -203,7 +264,9 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             payloads["paper"]["metadatas"][0]["abstract"],
             "Large language models benefit from retrieval augmentation.",
         )
-        self.assertEqual([meta["section_title"] for meta in payloads["section"]["metadatas"]], ["Introduction"])
+        self.assertEqual(
+            [meta["section_title"] for meta in payloads["section"]["metadatas"]], ["Introduction"]
+        )
         self.assertNotIn("intro details", payloads["paper"]["documents"][0])
 
     def test_build_payloads_keeps_parent_chunks_in_parent_section(self):
@@ -213,11 +276,19 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             chunk_items=[
                 {
                     "text": "intro overview",
-                    "metadata": {"section_title": "Introduction", "section_hierarchy": "Introduction", "page": 1},
+                    "metadata": {
+                        "section_title": "Introduction",
+                        "section_hierarchy": "Introduction",
+                        "page": 1,
+                    },
                 },
                 {
                     "text": "motivation",
-                    "metadata": {"section_title": "Motivation", "section_hierarchy": "Introduction > Motivation", "page": 2},
+                    "metadata": {
+                        "section_title": "Motivation",
+                        "section_hierarchy": "Introduction > Motivation",
+                        "page": 2,
+                    },
                 },
             ],
         )
@@ -241,15 +312,27 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
             chunk_items=[
                 {
                     "text": "background details",
-                    "metadata": {"section_title": "Background", "section_hierarchy": "Introduction > Background", "page": 1},
+                    "metadata": {
+                        "section_title": "Background",
+                        "section_hierarchy": "Introduction > Background",
+                        "page": 1,
+                    },
                 },
                 {
                     "text": "bridge paragraph",
-                    "metadata": {"section_title": "Introduction", "section_hierarchy": "Introduction", "page": 2},
+                    "metadata": {
+                        "section_title": "Introduction",
+                        "section_hierarchy": "Introduction",
+                        "page": 2,
+                    },
                 },
                 {
                     "text": "motivation details",
-                    "metadata": {"section_title": "Motivation", "section_hierarchy": "Introduction > Motivation", "page": 3},
+                    "metadata": {
+                        "section_title": "Motivation",
+                        "section_hierarchy": "Introduction > Motivation",
+                        "page": 3,
+                    },
                 },
             ],
         )
@@ -405,7 +488,12 @@ class ContextBuilderTests(unittest.TestCase):
                     content="残差连接可以改善深层网络训练。",
                     score=1.0,
                     level="element",
-                    metadata={"paper_id": "paper-1", "section_title": "Intro", "page": 3, "element_type": "text"},
+                    metadata={
+                        "paper_id": "paper-1",
+                        "section_title": "Intro",
+                        "page": 3,
+                        "element_type": "text",
+                    },
                 ),
                 fused_score=1.0,
                 source_scores={"element": 1.0},
@@ -514,7 +602,11 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
                 content=f"chunk {idx}",
                 score=float(100 - idx),
                 level="element",
-                metadata={"parent_id": f"sec-{idx}", "section_id": f"sec-{idx}", "paper_id": "paper-1"},
+                metadata={
+                    "parent_id": f"sec-{idx}",
+                    "section_id": f"sec-{idx}",
+                    "paper_id": "paper-1",
+                },
             )
             for idx in range(15)
         ]
@@ -541,7 +633,9 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
             "paper_weight": 0.2,
             "similarity_threshold": 0.0,
         }
-        retriever.result_fuser = ResultFuser({"similarity_threshold": 0.0, "enable_deduplication": False})
+        retriever.result_fuser = ResultFuser(
+            {"similarity_threshold": 0.0, "enable_deduplication": False}
+        )
         retriever.reranker = None
         retriever.paper_retriever = StaticRetriever()
         retriever.element_retriever = StaticRetriever(
@@ -619,7 +713,9 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
             "paper_weight": 0.2,
             "similarity_threshold": 0.0,
         }
-        retriever.result_fuser = ResultFuser({"similarity_threshold": 0.0, "enable_deduplication": False})
+        retriever.result_fuser = ResultFuser(
+            {"similarity_threshold": 0.0, "enable_deduplication": False}
+        )
         retriever.reranker = FakeReranker()
         retriever.paper_retriever = StaticRetriever()
         retriever.element_retriever = StaticRetriever(
@@ -629,14 +725,24 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
                     content="较弱命中",
                     score=0.9,
                     level="element",
-                    metadata={"parent_id": "sec-1", "paper_id": "paper-1", "section_id": "sec-1", "page": 2},
+                    metadata={
+                        "parent_id": "sec-1",
+                        "paper_id": "paper-1",
+                        "section_id": "sec-1",
+                        "page": 2,
+                    },
                 ),
                 RetrievalResult(
                     id="elem-2",
                     content="更强命中",
                     score=0.7,
                     level="element",
-                    metadata={"parent_id": "sec-2", "paper_id": "paper-1", "section_id": "sec-2", "page": 5},
+                    metadata={
+                        "parent_id": "sec-2",
+                        "paper_id": "paper-1",
+                        "section_id": "sec-2",
+                        "page": 5,
+                    },
                 ),
             ]
         )
@@ -644,11 +750,25 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
             {
                 "sec-1": {
                     "document": "章节一",
-                    "metadata": {"section_id": "sec-1", "paper_id": "paper-1", "parent_id": "paper-1", "section_title": "Section One", "section_type": "other", "start_page": 2},
+                    "metadata": {
+                        "section_id": "sec-1",
+                        "paper_id": "paper-1",
+                        "parent_id": "paper-1",
+                        "section_title": "Section One",
+                        "section_type": "other",
+                        "start_page": 2,
+                    },
                 },
                 "sec-2": {
                     "document": "章节二",
-                    "metadata": {"section_id": "sec-2", "paper_id": "paper-1", "parent_id": "paper-1", "section_title": "Section Two", "section_type": "other", "start_page": 5},
+                    "metadata": {
+                        "section_id": "sec-2",
+                        "paper_id": "paper-1",
+                        "parent_id": "paper-1",
+                        "section_title": "Section Two",
+                        "section_type": "other",
+                        "start_page": 5,
+                    },
                 },
             }
         )
@@ -656,7 +776,13 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
             {
                 "paper-1": {
                     "document": "整篇论文主体内容。",
-                    "metadata": {"paper_id": "paper-1", "title": "demo.pdf", "authors": "", "venue": "", "year": 2024},
+                    "metadata": {
+                        "paper_id": "paper-1",
+                        "title": "demo.pdf",
+                        "authors": "",
+                        "venue": "",
+                        "year": 2024,
+                    },
                 }
             }
         )
@@ -698,8 +824,12 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
             RetrievalResult(id="elem-3", content="c", score=0.7, level="element", metadata={}),
         ]
 
-        fact_score, fact_breakdown = retriever._compute_parent_section_score(children, intent="fact_qa")
-        overview_score, overview_breakdown = retriever._compute_parent_section_score(children, intent="general_overview")
+        fact_score, fact_breakdown = retriever._compute_parent_section_score(
+            children, intent="fact_qa"
+        )
+        overview_score, overview_breakdown = retriever._compute_parent_section_score(
+            children, intent="general_overview"
+        )
 
         self.assertGreater(overview_score, fact_score)
         self.assertGreater(fact_breakdown["support_bonus"], overview_breakdown["support_bonus"])
@@ -708,95 +838,101 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
     def test_document_overview_builds_selected_document_packet(self):
         retriever = HybridRetriever.__new__(HybridRetriever)
         retriever.config = {"parent_rerank_top_k": 3}
-        retriever.paper_collection = FakeCollection({
-            "doc-1_paper": {
-                "document": "full paper body",
-                "metadata": {
-                    "paper_id": "doc-1_paper",
-                    "title": "demo residual paper",
-                    "abstract": "paper abstract",
-                    "doc_hash": "doc-1",
-                    "page_count": 9,
-                    "chunk_count": 4,
+        retriever.paper_collection = FakeCollection(
+            {
+                "doc-1_paper": {
+                    "document": "full paper body",
+                    "metadata": {
+                        "paper_id": "doc-1_paper",
+                        "title": "demo residual paper",
+                        "abstract": "paper abstract",
+                        "doc_hash": "doc-1",
+                        "page_count": 9,
+                        "chunk_count": 4,
+                    },
                 },
-            },
-        })
-        retriever.section_collection = FakeCollection({
-            "doc-1_paper_sec_0": {
-                "document": "introduction representative content",
-                "metadata": {
-                    "section_id": "doc-1_paper_sec_0",
-                    "paper_id": "doc-1_paper",
-                    "section_title": "Introduction",
-                    "section_hierarchy": "Introduction",
-                    "section_number": "1",
-                    "start_page": 1,
-                    "end_page": 2,
-                    "chunk_count": 1,
-                    "doc_hash": "doc-1",
+            }
+        )
+        retriever.section_collection = FakeCollection(
+            {
+                "doc-1_paper_sec_0": {
+                    "document": "introduction representative content",
+                    "metadata": {
+                        "section_id": "doc-1_paper_sec_0",
+                        "paper_id": "doc-1_paper",
+                        "section_title": "Introduction",
+                        "section_hierarchy": "Introduction",
+                        "section_number": "1",
+                        "start_page": 1,
+                        "end_page": 2,
+                        "chunk_count": 1,
+                        "doc_hash": "doc-1",
+                    },
                 },
-            },
-            "doc-1_paper_sec_1": {
-                "document": "method section body should be filtered",
-                "metadata": {
-                    "section_id": "doc-1_paper_sec_1",
-                    "paper_id": "doc-1_paper",
-                    "section_title": "Methods",
-                    "section_hierarchy": "Methods",
-                    "section_number": "2",
-                    "start_page": 3,
-                    "end_page": 5,
-                    "chunk_count": 1,
-                    "doc_hash": "doc-1",
+                "doc-1_paper_sec_1": {
+                    "document": "method section body should be filtered",
+                    "metadata": {
+                        "section_id": "doc-1_paper_sec_1",
+                        "paper_id": "doc-1_paper",
+                        "section_title": "Methods",
+                        "section_hierarchy": "Methods",
+                        "section_number": "2",
+                        "start_page": 3,
+                        "end_page": 5,
+                        "chunk_count": 1,
+                        "doc_hash": "doc-1",
+                    },
                 },
-            },
-            "doc-1_paper_sec_2": {
-                "document": "all authors contributed equally",
-                "metadata": {
-                    "section_id": "doc-1_paper_sec_2",
-                    "paper_id": "doc-1_paper",
-                    "section_title": "Author Contributions",
-                    "section_hierarchy": "Author Contributions",
-                    "section_number": "3",
-                    "start_page": 9,
-                    "end_page": 9,
-                    "chunk_count": 1,
-                    "doc_hash": "doc-1",
+                "doc-1_paper_sec_2": {
+                    "document": "all authors contributed equally",
+                    "metadata": {
+                        "section_id": "doc-1_paper_sec_2",
+                        "paper_id": "doc-1_paper",
+                        "section_title": "Author Contributions",
+                        "section_hierarchy": "Author Contributions",
+                        "section_number": "3",
+                        "start_page": 9,
+                        "end_page": 9,
+                        "chunk_count": 1,
+                        "doc_hash": "doc-1",
+                    },
                 },
-            },
-        })
-        retriever.element_collection = FakeCollection({
-            "doc-1_paper_sec_0_elem_1": {
-                "document": "second introduction element",
-                "metadata": {
-                    "section_id": "doc-1_paper_sec_0",
-                    "section_title": "Introduction",
-                    "position": 2,
-                    "chunk_index": 1,
-                    "doc_hash": "doc-1",
+            }
+        )
+        retriever.element_collection = FakeCollection(
+            {
+                "doc-1_paper_sec_0_elem_1": {
+                    "document": "second introduction element",
+                    "metadata": {
+                        "section_id": "doc-1_paper_sec_0",
+                        "section_title": "Introduction",
+                        "position": 2,
+                        "chunk_index": 1,
+                        "doc_hash": "doc-1",
+                    },
                 },
-            },
-            "doc-1_paper_sec_0_elem_0": {
-                "document": "first introduction element",
-                "metadata": {
-                    "section_id": "doc-1_paper_sec_0",
-                    "section_title": "Introduction",
-                    "position": 1,
-                    "chunk_index": 0,
-                    "doc_hash": "doc-1",
+                "doc-1_paper_sec_0_elem_0": {
+                    "document": "first introduction element",
+                    "metadata": {
+                        "section_id": "doc-1_paper_sec_0",
+                        "section_title": "Introduction",
+                        "position": 1,
+                        "chunk_index": 0,
+                        "doc_hash": "doc-1",
+                    },
                 },
-            },
-            "doc-1_paper_sec_1_elem_0": {
-                "document": "method implementation details should be filtered",
-                "metadata": {
-                    "section_id": "doc-1_paper_sec_1",
-                    "section_title": "Methods",
-                    "position": 1,
-                    "chunk_index": 0,
-                    "doc_hash": "doc-1",
+                "doc-1_paper_sec_1_elem_0": {
+                    "document": "method implementation details should be filtered",
+                    "metadata": {
+                        "section_id": "doc-1_paper_sec_1",
+                        "section_title": "Methods",
+                        "position": 1,
+                        "chunk_index": 0,
+                        "doc_hash": "doc-1",
+                    },
                 },
-            },
-        })
+            }
+        )
 
         payload = retriever.retrieve(
             "summarize the whole paper",
@@ -831,16 +967,26 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
         retriever.paper_retriever = ExplodingRetriever()
         retriever.element_retriever = ExplodingRetriever()
         retriever.reranker = ExplodingRetriever()
-        retriever.paper_collection = FakeCollection({
-            "doc-1_paper": {
-                "document": "residual paper body",
-                "metadata": {"paper_id": "doc-1_paper", "title": "Residual Paper", "doc_hash": "doc-1"},
-            },
-            "doc-2_paper": {
-                "document": "attention paper body",
-                "metadata": {"paper_id": "doc-2_paper", "title": "Attention Paper", "doc_hash": "doc-2"},
-            },
-        })
+        retriever.paper_collection = FakeCollection(
+            {
+                "doc-1_paper": {
+                    "document": "residual paper body",
+                    "metadata": {
+                        "paper_id": "doc-1_paper",
+                        "title": "Residual Paper",
+                        "doc_hash": "doc-1",
+                    },
+                },
+                "doc-2_paper": {
+                    "document": "attention paper body",
+                    "metadata": {
+                        "paper_id": "doc-2_paper",
+                        "title": "Attention Paper",
+                        "doc_hash": "doc-2",
+                    },
+                },
+            }
+        )
         retriever.section_collection = FakeCollection({})
         retriever.element_collection = FakeCollection({})
 
