@@ -1,6 +1,6 @@
-from collections.abc import Iterable
-from typing import Callable, List, Tuple
+from collections.abc import Callable, Iterable
 
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from loguru import logger
 
 from app.core.rag_defaults import (
@@ -13,7 +13,7 @@ from app.core.rag_prompts import SUMMARY_PROMPT_TEMPLATE
 
 
 class RagHistoryManager:
-    """RAG 历史记录管理器"""
+    """RAG 历史记录管理器（LangChain 兼容版）"""
 
     RECENT_SUMMARY_TURNS = DEFAULT_HISTORY_SUMMARY_TURNS
     RECENT_KEEP_TURNS = DEFAULT_HISTORY_KEEP_TURNS
@@ -29,16 +29,18 @@ class RagHistoryManager:
         """初始化历史记录管理器
 
         Args:
-            stream_generate_answer: 流式生成回答的函数
+            stream_generate_answer: 流式生成回答的函数（兼容回调，通常由 Chains 适配）
         """
         self.stream_generate_answer = stream_generate_answer
-        resolved_summary_turns = DEFAULT_HISTORY_SUMMARY_TURNS if summary_turns is None else summary_turns
+        resolved_summary_turns = (
+            DEFAULT_HISTORY_SUMMARY_TURNS if summary_turns is None else summary_turns
+        )
         resolved_keep_turns = DEFAULT_HISTORY_KEEP_TURNS if keep_turns is None else keep_turns
         self.summary_turns = max(int(resolved_summary_turns), 0)
         self.keep_turns = max(int(resolved_keep_turns), 0)
 
     @staticmethod
-    def format_history_pairs(pairs: List[List[str]]) -> str:
+    def format_history_pairs(pairs: list[list[str]]) -> str:
         """格式化历史对话对
 
         Args:
@@ -57,6 +59,63 @@ class RagHistoryManager:
             lines.append(f"第{index}轮用户：{user_text}")
             lines.append(f"第{index}轮助手：{assistant_text}")
         return "\n".join(lines)
+
+    @staticmethod
+    def history_pairs_to_messages(pairs: list[list[str]], summary: str = "") -> list[BaseMessage]:
+        """将 List[List[str]] 格式的历史转为 LangChain BaseMessage 列表
+
+        Args:
+            pairs: [[user_text, assistant_text], ...]
+            summary: 可选的历史摘要，作为 system message
+
+        Returns:
+            List[BaseMessage]: LangChain 消息列表
+        """
+        messages: list[BaseMessage] = []
+        if summary:
+            messages.append(
+                SystemMessage(
+                    content=(
+                        "以下是更早对话的摘要，只用于理解上下文和指代，"
+                        "不得当作事实依据；与背景知识冲突时以背景知识为准。\n"
+                        f"{summary}"
+                    )
+                )
+            )
+        for pair in pairs or []:
+            if pair and pair[0]:
+                messages.append(HumanMessage(content=pair[0]))
+            if pair and len(pair) > 1 and pair[1]:
+                messages.append(AIMessage(content=pair[1]))
+        return messages
+
+    @staticmethod
+    def messages_to_history_pairs(messages: list[BaseMessage]) -> list[list[str]]:
+        """将 LangChain BaseMessage 列表转为 List[List[str]] 格式
+
+        Args:
+            messages: LangChain 消息列表
+
+        Returns:
+            List[List[str]]: [[user_text, assistant_text], ...]
+        """
+        pairs: list[list[str]] = []
+        current_pair: list[str] = ["", ""]
+        for msg in messages or []:
+            if isinstance(msg, SystemMessage):
+                continue
+            if isinstance(msg, HumanMessage):
+                if current_pair[0]:
+                    pairs.append(current_pair)
+                    current_pair = ["", ""]
+                current_pair[0] = msg.content
+            elif isinstance(msg, AIMessage):
+                current_pair[1] = msg.content
+                pairs.append(current_pair)
+                current_pair = ["", ""]
+        if current_pair[0] and not current_pair[1]:
+            pairs.append(current_pair)
+        return pairs
 
     def generate_summary(
         self,
@@ -97,11 +156,11 @@ class RagHistoryManager:
 
     def compress_if_needed(
         self,
-        history: List[List[str]],
+        history: list[list[str]],
         history_summary: str,
         enable_history: bool,
         **_compat_kwargs,
-    ) -> Tuple[List[List[str]], str]:
+    ) -> tuple[list[list[str]], str]:
         """处理历史记录，确保每轮对话都有适当的上下文
 
         Args:
@@ -127,7 +186,7 @@ class RagHistoryManager:
 
         return history[-keep_turns:], new_summary
 
-    def _generate_dialogue_summary(self, history: List[List[str]], old_summary: str = "") -> str:
+    def _generate_dialogue_summary(self, history: list[list[str]], old_summary: str = "") -> str:
         """生成对话摘要
 
         Args:
@@ -157,7 +216,7 @@ class RagHistoryManager:
         # 构建提示
         prompt = SUMMARY_PROMPT_TEMPLATE.format(
             old_summary=old_summary or "（总结最近两轮对话之前的5轮对话的主要内容和主题）",
-            dialogue_str=dialogue_str
+            dialogue_str=dialogue_str,
         )
 
         generated = self.generate_summary(prompt)

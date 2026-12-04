@@ -1,10 +1,8 @@
-from typing import List
 
 from fastapi import APIRouter, File, Request, UploadFile
 
 from app.api.app_context import get_app_context
 from app.api.route_utils import run_action
-
 
 router = APIRouter()
 
@@ -22,14 +20,17 @@ def list_local_corpus_files(request: Request):
 @router.post("/api/upload")
 def upload_files(
     request: Request,
-    files: List[UploadFile] = File(...),
+    files: list[UploadFile] = File(...),
 ):
     context = get_app_context(request)
-    return run_action(
-        lambda: context.corpus_service.ingest_uploads(
+
+    def _ingest():
+        result = context.corpus_service.ingest_uploads(
             files=files,
             model=context.model,
             rag_lock=context.rag_lock,
-        ),
-        "上传文件失败",
-    )
+        )
+        context.kb_service.invalidate_storage_cache()
+        return result
+
+    return run_action(_ingest, "上传文件失败")

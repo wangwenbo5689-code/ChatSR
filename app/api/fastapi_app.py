@@ -3,12 +3,15 @@
 # 应用启动时加载模型，关闭时执行清理（yield 之后的代码）
 # ============================================================
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 # FastAPI 核心
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+
 # CORS 中间件：允许跨域请求
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+
 # 静态文件服务：挂载前端页面
 from fastapi.staticfiles import StaticFiles
 
@@ -19,20 +22,27 @@ from loguru import logger
 # 内部模块导入
 # - app_config: CLI 参数解析和运行时配置构建
 # - app_context: 应用共享上下文
-# - routes: 5 个路由模块（chat, corpus, embedding, session, system）
+# - routes: 7 个路由模块（agent, chat, corpus, embedding, kb, session, system）
 # - rag_runtime: RAG 运行时引导（模型加载）
 # ============================================================
 from app.api.app_config import build_runtime_config, parse_runtime_args
 from app.api.app_context import build_app_context
 from app.api.routes import (
+    agent_router,
     chat_router,
     corpus_router,
     embedding_router,
+    kb_router,
     session_router,
     system_router,
 )
+from app.core.rag_defaults import (
+    API_GENERATE_MODEL_TYPES,
+    API_KEY_ENV_NAMES,
+    DEFAULT_OLLAMA_HOST,
+    EMBEDDING_MODEL_NAME,
+)
 from app.core.rag_runtime import RagBootstrap
-from app.core.rag_defaults import API_GENERATE_MODEL_TYPES, API_KEY_ENV_NAMES, DEFAULT_OLLAMA_HOST, EMBEDDING_MODEL_NAME
 
 
 def create_app(config=None):
@@ -69,7 +79,9 @@ def create_app(config=None):
 
         generate_model_type = str(model_kwargs.get("generate_model_type") or "").strip().lower()
         if generate_model_type == "ollama":
-            ollama_host = model_kwargs.get("ollama_host") or os.getenv("OLLAMA_HOST", DEFAULT_OLLAMA_HOST)
+            ollama_host = model_kwargs.get("ollama_host") or os.getenv(
+                "OLLAMA_HOST", DEFAULT_OLLAMA_HOST
+            )
             try:
                 req = urllib.request.Request(f"{ollama_host.rstrip('/')}/api/tags", method="GET")
                 urllib.request.urlopen(req, timeout=5)
@@ -84,7 +96,9 @@ def create_app(config=None):
             )
             api_base_url = str(model_kwargs.get("api_base_url") or "").strip()
             if not api_key:
-                errors.append(f"LLM API key is not configured. Set one of: {', '.join(API_KEY_ENV_NAMES)}")
+                errors.append(
+                    f"LLM API key is not configured. Set one of: {', '.join(API_KEY_ENV_NAMES)}"
+                )
             if not api_base_url.startswith(("http://", "https://")):
                 errors.append(f"Invalid LLM API base URL: {api_base_url}")
 
@@ -92,7 +106,9 @@ def create_app(config=None):
         if not os.path.isdir(embedding_model_dir):
             errors.append(f"Embedding 模型目录不存在: {embedding_model_dir}")
 
-        chroma_dir = rt_config.model_init_kwargs.get("chroma_persist_directory", "./corpus_embs/chroma")
+        chroma_dir = rt_config.model_init_kwargs.get(
+            "chroma_persist_directory", "./corpus_embs/chroma"
+        )
         try:
             os.makedirs(chroma_dir, exist_ok=True)
             test_file = os.path.join(chroma_dir, ".write_test")
@@ -128,15 +144,11 @@ def create_app(config=None):
 
         # 模型加载需要持有 rag_lock，防止并发加载
         with context.rag_lock:
-            context.model = RagBootstrap.create_runtime(
-                runtime_config.model_init_kwargs
-            )
+            context.model = RagBootstrap.create_runtime(runtime_config.model_init_kwargs)
         logger.info(f"model loaded: {context.model}")
 
         # 引导本地语料：检查磁盘 embedding 状态，必要时加载
-        context.embedding_service.bootstrap_local_corpus(
-            context.model, context.rag_lock
-        )
+        context.embedding_service.bootstrap_local_corpus(context.model, context.rag_lock)
         yield
 
         logger.info("应用关闭中，执行清理...")
@@ -197,28 +209,61 @@ def create_app(config=None):
 
     # --------------------------------------------------------
     # 7. 注册路由（按领域拆分）
-    #    - system_router: 首页、健康检查、系统配置
+    #    - system_router: 健康检查、系统配置
     #    - embedding_router: embedding 状态/保存/加载
     #    - corpus_router: 文件上传与语料管理
-    #    - session_router: 会话 CRUD
+    #    - kb_router: 科研文献知识库管理（元数据、检索、删除、重建索引）
+    #    - agent_router: P2 科研 Agent（单篇精读、多文献对比）
+    #    - session_router: 会话 CRUD 与检索范围
     #    - chat_router: 流式问答（核心端点）
     # --------------------------------------------------------
     app.include_router(system_router)
     app.include_router(embedding_router)
     app.include_router(corpus_router)
+    app.include_router(kb_router)
+    app.include_router(agent_router)
     app.include_router(session_router)
     app.include_router(chat_router)
 
     # --------------------------------------------------------
-    # 8. 挂载静态文件目录
-    #    - /static 路径映射到配置的 static_dir
-    #    - 用于服务前端 index.html 及相关资源
+    # 8. 前端托管
+    #    - 仅托管 Vue 3 + Vite 构建产物（frontend/dist）
+    #    - 未构建时根路径返回 503，并提示执行构建命令
     # --------------------------------------------------------
-    app.mount(
-        "/static",
-        StaticFiles(directory=str(runtime_config.static_dir)),
-        name="static",
-    )
+    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    vue_index = frontend_dist / "index.html"
+
+    if vue_index.is_file():
+        app.mount(
+            "/assets",
+            StaticFiles(directory=str(frontend_dist / "assets")),
+            name="vue-assets",
+        )
+        logger.info(f"Vue 前端已挂载到 /，产物目录: {frontend_dist}")
+    else:
+        logger.error(
+            f"未找到 Vue 构建产物 {vue_index}；请在 frontend/ 下执行 npm install && npm run build"
+        )
+
+    @app.get("/", include_in_schema=False)
+    def spa_home():
+        if not vue_index.is_file():
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "前端尚未构建，请在 frontend/ 下执行 npm run build"},
+            )
+        return FileResponse(
+            str(vue_index),
+            media_type="text/html",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        icon = frontend_dist / "favicon.ico"
+        if icon.is_file():
+            return FileResponse(str(icon))
+        return Response(status_code=204)
 
     return app
 
@@ -228,3 +273,19 @@ def create_app(config=None):
 # 时，创建默认应用。
 # ============================================================
 app = create_app()
+
+
+# ============================================================
+# 直接运行入口：`python -m app.api.fastapi_app`
+# host / port 取自 config.ini（或环境变量 / --host --port）。
+# ============================================================
+if __name__ == "__main__":
+    import uvicorn
+
+    _runtime_args, _ = parse_runtime_args()
+    _runtime_config = build_runtime_config(_runtime_args)
+    uvicorn.run(
+        app,
+        host=_runtime_config.server_host,
+        port=_runtime_config.server_port,
+    )

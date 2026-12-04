@@ -97,7 +97,9 @@ class EmbeddingLifecycleService:
         corpus_files, _, _ = self._unpack_state(state)
         self._ensure_corpus_files(corpus_files, "本地语料库为空，无法落盘 embedding 索引")
         if not model.hierarchical_retriever.has_indexed_content():
-            raise HTTPException(status_code=400, detail="当前内存中没有语料 chunk，请先上传或加载语料")
+            raise HTTPException(
+                status_code=400, detail="当前内存中没有语料 chunk，请先上传或加载语料"
+            )
 
         with rag_lock:
             self._bind_corpus_files(model, corpus_files)

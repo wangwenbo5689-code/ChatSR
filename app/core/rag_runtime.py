@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Any, Dict
+from typing import Any
 
 from app.core.rag import Rag
 
@@ -22,6 +22,6 @@ class RagBootstrap:
     """负责构建 RagRuntime，隔离初始化流程。"""
 
     @staticmethod
-    def create_runtime(model_init_kwargs: Dict[str, Any]) -> RagRuntime:
+    def create_runtime(model_init_kwargs: dict[str, Any]) -> RagRuntime:
         rag = Rag(**model_init_kwargs)
         return RagRuntime(rag=rag)

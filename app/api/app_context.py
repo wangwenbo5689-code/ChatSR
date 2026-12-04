@@ -1,14 +1,16 @@
 import threading
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 from fastapi import Request
 
 from app.api.app_config import ApiRuntimeConfig
 from app.core.rag_runtime import RagRuntime
+from app.services.chat_attachment_service import ChatAttachmentService
 from app.services.chat_service import ChatService
 from app.services.corpus_service import CorpusService
 from app.services.embedding_lifecycle_service import EmbeddingLifecycleService
+from app.services.kb_service import KbService
 from app.services.session_store import SessionStore
 
 
@@ -22,15 +24,18 @@ class AppContext:
     - lifespan 是 async 函数，但模型加载为一次性操作，with 同步锁不阻塞主事件循环
     - 如需全部切换为 async，需将路由改为 async def 并替换为 asyncio.Lock
     """
+
     config: ApiRuntimeConfig
     session_lock: threading.Lock
     rag_lock: threading.Lock
     session_store: SessionStore
     corpus_service: CorpusService
     chat_service: ChatService
+    chat_attachment_service: ChatAttachmentService
     embedding_service: EmbeddingLifecycleService
-    sessions: Dict[str, Dict[str, Any]]
-    model: Optional[RagRuntime] = None
+    kb_service: KbService
+    sessions: dict[str, dict[str, Any]]
+    model: RagRuntime | None = None
 
 
 def build_app_context(config: ApiRuntimeConfig) -> AppContext:
@@ -41,6 +46,14 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
         max_files_per_upload=config.max_files_per_upload,
         max_file_size_mb=config.max_file_size_mb,
     )
+    kb_service = KbService(
+        corpus_service=corpus_service,
+        registry_path=config.data_dir / "kb" / "library.json",
+    )
+    chat_attachment_service = ChatAttachmentService(
+        config.data_dir / "chat_uploads",
+        max_file_size_mb=config.max_file_size_mb,
+    )
     return AppContext(
         config=config,
         session_lock=threading.Lock(),
@@ -48,7 +61,9 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
         session_store=session_store,
         corpus_service=corpus_service,
         chat_service=ChatService(session_store),
+        chat_attachment_service=chat_attachment_service,
         embedding_service=EmbeddingLifecycleService(corpus_service),
+        kb_service=kb_service,
         sessions=session_store.load(),
     )
 

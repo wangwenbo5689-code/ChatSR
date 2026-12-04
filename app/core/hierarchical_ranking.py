@@ -1,11 +1,15 @@
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from app.core.rag_defaults import DEFAULT_RERANK_MODEL_NAME, DEFAULT_TEXT_ENCODER_MAX_LENGTH
 from app.core.hierarchical_types import FusedResult, RetrievalResult
+from app.core.rag_defaults import (
+    DEFAULT_RERANK_MODEL_NAME,
+    DEFAULT_TEXT_ENCODER_MAX_LENGTH,
+)
 
 logger: Any
 try:
     from loguru import logger as _logger
+
     logger = _logger
 except ModuleNotFoundError:
     import logging
@@ -18,7 +22,8 @@ class ResultFuser:
 
     用于融合不同检索方法的结果，支持 RRF 融合策略
     """
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+
+    def __init__(self, config: dict[str, Any] | None = None):
         """初始化结果融合器
 
         Args:
@@ -31,12 +36,12 @@ class ResultFuser:
 
     def _rrf_fuse(
         self,
-        dense_results: List[RetrievalResult],
-        sparse_results: List[RetrievalResult],
+        dense_results: list[RetrievalResult],
+        sparse_results: list[RetrievalResult],
         level: str,
         dense_weight: float = 1.0,
         sparse_weight: float = 1.0,
-    ) -> List[RetrievalResult]:
+    ) -> list[RetrievalResult]:
         """使用 RRF 融合稠密和稀疏检索结果
 
         标准 RRF：按排序位置累积分，支持 dense/sparse 的可调权重
@@ -51,13 +56,15 @@ class ResultFuser:
         Returns:
             List[RetrievalResult]: 融合后的结果
         """
-        score_map: Dict[str, float] = {}
-        result_map: Dict[str, RetrievalResult] = {}
+        score_map: dict[str, float] = {}
+        result_map: dict[str, RetrievalResult] = {}
         sorted_dense = sorted(dense_results, key=lambda item: item.score, reverse=True)
         for rank, result in enumerate(sorted_dense, start=1):
             doc_id = result.id
             # 引入 score_scale_factor 使分数量级更大 (默认 100x)
-            score_map[doc_id] = score_map.get(doc_id, 0.0) + dense_weight * (self.score_scale_factor / (self.rrf_k + rank))
+            score_map[doc_id] = score_map.get(doc_id, 0.0) + dense_weight * (
+                self.score_scale_factor / (self.rrf_k + rank)
+            )
             if doc_id not in result_map:
                 result_map[doc_id] = result
 
@@ -65,7 +72,9 @@ class ResultFuser:
         for rank, result in enumerate(sorted_sparse, start=1):
             doc_id = result.id
             # 引入 score_scale_factor 使分数量级更大 (默认 100x)
-            score_map[doc_id] = score_map.get(doc_id, 0.0) + sparse_weight * (self.score_scale_factor / (self.rrf_k + rank))
+            score_map[doc_id] = score_map.get(doc_id, 0.0) + sparse_weight * (
+                self.score_scale_factor / (self.rrf_k + rank)
+            )
             if doc_id not in result_map:
                 result_map[doc_id] = result
 
@@ -84,7 +93,9 @@ class ResultFuser:
                 )
         return fused_results
 
-    def _filter_low_score(self, results: List[FusedResult], threshold: Optional[float] = None) -> List[FusedResult]:
+    def _filter_low_score(
+        self, results: list[FusedResult], threshold: float | None = None
+    ) -> list[FusedResult]:
         """过滤低分数结果
 
         Args:
@@ -108,11 +119,12 @@ class ResultReranker:
 
     使用重排模型对检索结果进行重排
     """
+
     def __init__(
         self,
         model_name_or_path: str = DEFAULT_RERANK_MODEL_NAME,
         device: str = "cpu",
-        config: Optional[Dict[str, Any]] = None,
+        config: dict[str, Any] | None = None,
     ):
         """初始化结果重排器
 
@@ -135,7 +147,9 @@ class ResultReranker:
             from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
             self.rerank_tokenizer = AutoTokenizer.from_pretrained(self.model_name_or_path)
-            self.rerank_model = AutoModelForSequenceClassification.from_pretrained(self.model_name_or_path)
+            self.rerank_model = AutoModelForSequenceClassification.from_pretrained(
+                self.model_name_or_path
+            )
             self.rerank_model.to(self.device)
             self.rerank_model.eval()
             logger.info(f"加载重排模型: {self.model_name_or_path}")
@@ -147,11 +161,11 @@ class ResultReranker:
     def rerank(
         self,
         query: str,
-        results: List[FusedResult],
-        top_k: Optional[int] = None,
+        results: list[FusedResult],
+        top_k: int | None = None,
         original_score_weight: float = 0.3,
         rerank_score_weight: float = 0.7,
-    ) -> List[FusedResult]:
+    ) -> list[FusedResult]:
         """重排结果
 
         Args:
@@ -179,11 +193,11 @@ class ResultReranker:
     def _rerank_with_model(
         self,
         query: str,
-        results: List[FusedResult],
-        top_k: Optional[int],
+        results: list[FusedResult],
+        top_k: int | None,
         original_score_weight: float,
         rerank_score_weight: float,
-    ) -> List[FusedResult]:
+    ) -> list[FusedResult]:
         """使用模型重排结果
 
         Args:
@@ -215,7 +229,13 @@ class ResultReranker:
                     max_length=DEFAULT_TEXT_ENCODER_MAX_LENGTH,
                 )
                 inputs_on_device = {key: value.to(model.device) for key, value in inputs.items()}
-                scores = model(**inputs_on_device, return_dict=True).logits.view(-1,).float()
+                scores = (
+                    model(**inputs_on_device, return_dict=True)
+                    .logits.view(
+                        -1,
+                    )
+                    .float()
+                )
             scores = scores.cpu().numpy()
             normalized_original_weight, normalized_rerank_weight = self._normalize_blend_weights(
                 original_score_weight=original_score_weight,
@@ -254,7 +274,7 @@ class ResultReranker:
         return original_score_weight / total_weight, rerank_score_weight / total_weight
 
     @staticmethod
-    def _normalize_scores_min_max(scores: List[float]) -> List[float]:
+    def _normalize_scores_min_max(scores: list[float]) -> list[float]:
         """将分数归一化到 [0, 1] 区间。"""
         if not scores:
             return []
@@ -266,7 +286,7 @@ class ResultReranker:
         return [(score - min_score) / span for score in scores]
 
     @staticmethod
-    def _rank_positions(scores: List[float]) -> List[int]:
+    def _rank_positions(scores: list[float]) -> list[int]:
         """返回每个分数在降序排序下的名次（1-based）。"""
         if not scores:
             return []
@@ -278,13 +298,13 @@ class ResultReranker:
 
     @staticmethod
     def _fuse_scores_by_rank(
-        original_scores: List[float],
-        model_scores: List[float],
+        original_scores: list[float],
+        model_scores: list[float],
         original_weight: float,
         model_weight: float,
         rank_bias: int = 60,
         scale_factor: float = 100.0,
-    ) -> List[float]:
+    ) -> list[float]:
         """按位次做融合：w_orig/(rank_orig + bias) + w_model/(rank_model + bias)。"""
         if not original_scores or not model_scores:
             return []
@@ -293,6 +313,10 @@ class ResultReranker:
         original_ranks = ResultReranker._rank_positions(original_scores)
         model_ranks = ResultReranker._rank_positions(model_scores)
         return [
-            ((original_weight / (rank_orig + rank_bias)) + (model_weight / (rank_model + rank_bias))) * scale_factor
-            for rank_orig, rank_model in zip(original_ranks, model_ranks)
+            (
+                (original_weight / (rank_orig + rank_bias))
+                + (model_weight / (rank_model + rank_bias))
+            )
+            * scale_factor
+            for rank_orig, rank_model in zip(original_ranks, model_ranks, strict=False)
         ]

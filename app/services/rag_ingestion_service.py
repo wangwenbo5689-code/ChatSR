@@ -1,4 +1,3 @@
-from typing import List, Union
 
 from loguru import logger
 
@@ -9,7 +8,7 @@ class RagIngestionService:
     def __init__(self, rag):
         self.rag = rag
 
-    def add_corpus(self, files: Union[str, List[str]], persist_files: bool = True):
+    def add_corpus(self, files: str | list[str], persist_files: bool = True):
         if isinstance(files, str):
             files = [files]
 

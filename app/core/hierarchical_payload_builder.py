@@ -1,18 +1,22 @@
+import json
 import os
 import re
 from collections import defaultdict
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any
 
+from app.core.document_title import extract_document_title
 from app.core.section_filters import (
     is_noise_section_metadata,
+)
+from app.core.section_filters import (
     normalize_section_title as normalize_filter_section_title,
 )
-
 
 ABSTRACT_TITLES = {"abstract", "\u6458\u8981"}
 
 
-def _split_section_hierarchy(meta: Dict[str, Any]) -> List[str]:
+def _split_section_hierarchy(meta: dict[str, Any]) -> list[str]:
     """分割章节层次结构
 
     Args:
@@ -31,7 +35,7 @@ def _split_section_hierarchy(meta: Dict[str, Any]) -> List[str]:
     return []
 
 
-def _normalize_section_title(meta: Dict[str, Any]) -> str:
+def _normalize_section_title(meta: dict[str, Any]) -> str:
     """标准化章节标题
 
     Args:
@@ -44,7 +48,7 @@ def _normalize_section_title(meta: Dict[str, Any]) -> str:
     return section_title or "Document"
 
 
-def _section_key_from_meta(meta: Dict[str, Any]) -> str:
+def _section_key_from_meta(meta: dict[str, Any]) -> str:
     """从元数据生成章节键
 
     Args:
@@ -95,7 +99,7 @@ def _is_abstract_title(value: Any) -> bool:
     )
 
 
-def _is_abstract_metadata(meta: Dict[str, Any]) -> bool:
+def _is_abstract_metadata(meta: dict[str, Any]) -> bool:
     if _is_abstract_title(meta.get("section_title")):
         return True
     return any(_is_abstract_title(part) for part in _split_section_hierarchy(meta))
@@ -115,7 +119,7 @@ def _text_starts_with_abstract_label(text: str) -> bool:
     )
 
 
-def _is_abstract_item(item: Dict[str, Any]) -> bool:
+def _is_abstract_item(item: dict[str, Any]) -> bool:
     meta = item.get("metadata") or {}
     text = str(item.get("text") or "")
     return _is_abstract_metadata(meta) or _text_starts_with_abstract_label(text)
@@ -123,11 +127,13 @@ def _is_abstract_item(item: Dict[str, Any]) -> bool:
 
 def _strip_abstract_heading(text: str) -> str:
     body = str(text or "").strip()
-    stripped = re.sub(r"^(abstract|\u6458\u8981)\s*[:.\-]?\s*", "", body, flags=re.IGNORECASE).strip()
+    stripped = re.sub(
+        r"^(abstract|\u6458\u8981)\s*[:.\-]?\s*", "", body, flags=re.IGNORECASE
+    ).strip()
     return stripped or body
 
 
-def _extract_abstract_text(normalized_items: List[Dict[str, Any]]) -> str:
+def _extract_abstract_text(normalized_items: list[dict[str, Any]]) -> str:
     pieces = [
         _strip_abstract_heading(item["text"])
         for item in normalized_items
@@ -168,7 +174,7 @@ def _as_int(value: Any, default: int = 0) -> int:
         return default
 
 
-def _is_reference_section(meta: Dict[str, Any]) -> bool:
+def _is_reference_section(meta: dict[str, Any]) -> bool:
     """检查是否为参考文献章节
 
     Args:
@@ -181,9 +187,9 @@ def _is_reference_section(meta: Dict[str, Any]) -> bool:
 
 
 def normalize_chunk_items(
-    chunk_items: List[Dict[str, Any]],
+    chunk_items: list[dict[str, Any]],
     doc_hash: str,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """标准化分块项目
 
     清理文本、补全元数据、过滤空内容。
@@ -204,7 +210,10 @@ def normalize_chunk_items(
             continue
         meta = dict(item.get("metadata") or {})
         meta.setdefault("section_title", meta.get("section_title", "Document"))
-        meta.setdefault("section_hierarchy", meta.get("section_hierarchy", meta.get("section_title", "Document")))
+        meta.setdefault(
+            "section_hierarchy",
+            meta.get("section_hierarchy", meta.get("section_title", "Document")),
+        )
         meta.setdefault("page", 1)
         meta.setdefault("doc_hash", doc_hash)
         meta.setdefault("text_content", text)
@@ -214,8 +223,8 @@ def normalize_chunk_items(
 
 
 def _collect_sections(
-    normalized_items: List[Dict[str, Any]],
-) -> tuple[List[Dict[str, Any]], Dict[str, List[Dict[str, Any]]], List[str]]:
+    normalized_items: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], list[str]]:
     """按原始章节归属收集所有有内容的章节。
 
     保留所有有内容的章节（包括父章节和叶子章节），内容归属不变：
@@ -229,9 +238,9 @@ def _collect_sections(
     Returns:
         tuple: (重新映射的项目, 章节组, 章节顺序)
     """
-    section_order: List[str] = []
+    section_order: list[str] = []
     seen_sections = set()
-    item_section_keys: List[str] = []
+    item_section_keys: list[str] = []
     for item in normalized_items:
         section_key = _section_key_from_meta(item["metadata"])
         item_section_keys.append(section_key)
@@ -239,9 +248,9 @@ def _collect_sections(
             seen_sections.add(section_key)
             section_order.append(section_key)
 
-    remapped_items: List[Dict[str, Any]] = []
-    section_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    section_order_after_remap: List[str] = []
+    remapped_items: list[dict[str, Any]] = []
+    section_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    section_order_after_remap: list[str] = []
     seen_after_remap = set()
 
     for index, item in enumerate(normalized_items):
@@ -259,37 +268,61 @@ def _collect_sections(
             section_order_after_remap.append(section_key)
 
     effective_section_order = [
-        section_key for section_key in section_order_after_remap
-        if section_groups.get(section_key)
+        section_key for section_key in section_order_after_remap if section_groups.get(section_key)
     ]
     return remapped_items, section_groups, effective_section_order
 
 
-def _build_paper_document(file_name: str, abstract_text: str, section_names: List[str]) -> str:
-    lines = [f"Title: {file_name}"]
+def _resolve_paper_title(chunk_items: list[dict[str, Any]], doc_file: str) -> str:
+    """解析论文标题：Docling 首页标题 → 首屏启发式 → 文件名 stem。"""
+    for item in chunk_items:
+        meta = item.get("metadata") or {}
+        title = str(meta.get("paper_title") or "").strip()
+        if not title:
+            continue
+        if Path(title).suffix.lower() in {".pdf", ".docx"}:
+            continue
+        return title
+    title = extract_document_title(doc_file)
+    if title:
+        return title
+    return Path(doc_file).stem or os.path.basename(doc_file)
+
+
+def _build_paper_document(
+    title: str,
+    file_name: str,
+    abstract_text: str,
+    section_names: list[str],
+) -> str:
+    lines = [f"Title: {title}"]
+    if file_name and file_name != title:
+        lines.append(f"File: {file_name}")
     if abstract_text:
         lines.extend(["", "Abstract:", abstract_text])
     if section_names:
         lines.extend(["", "Sections:"])
         lines.extend(f"- {_leaf_title_from_section_key(name)}" for name in section_names)
-    return "\n".join(lines).strip() or file_name
+    return "\n".join(lines).strip() or title or file_name
 
 
 def _build_paper_payload(
     doc_hash: str,
     doc_file: str,
     paper_id: str,
+    paper_title: str,
     abstract_text: str,
     page_count: int,
-    section_names: List[str],
-    child_items: List[Dict[str, Any]],
-) -> Dict[str, Any]:
+    section_names: list[str],
+    child_items: list[dict[str, Any]],
+) -> dict[str, Any]:
     """构建论文 payload
 
     Args:
         doc_hash: 文档哈希
         doc_file: 文档文件路径
         paper_id: 论文 ID
+        paper_title: 论文标题
         abstract_text: 专门抽取的摘要文本
         page_count: 页数
         section_names: 章节名称列表
@@ -300,6 +333,7 @@ def _build_paper_payload(
     """
     file_name = os.path.basename(doc_file)
     paper_doc = _build_paper_document(
+        title=paper_title,
         file_name=file_name,
         abstract_text=abstract_text,
         section_names=section_names,
@@ -307,9 +341,13 @@ def _build_paper_payload(
     metadata = {
         "level": "paper",
         "paper_id": paper_id,
-        "title": file_name,
+        "title": paper_title,
+        "paper_title": paper_title,
+        "file_name": file_name,
         "abstract": abstract_text,
-        "pdf_path": file_name if os.path.basename(os.path.dirname(doc_file)).startswith("chatsr_upload_") else doc_file,
+        "pdf_path": file_name
+        if os.path.basename(os.path.dirname(doc_file)).startswith("chatsr_upload_")
+        else doc_file,
         "corpus_name": "default",
         "doc_hash": doc_hash,
         "section_count": len(section_names),
@@ -325,13 +363,19 @@ def _build_paper_payload(
     }
 
 
+def _is_non_prose_item(metadata: dict[str, Any]) -> bool:
+    """判断分块是否为表格/图片类非正文内容。"""
+    kind = str((metadata or {}).get("source_type") or "").lower()
+    return "table" in kind or "figure" in kind or "picture" in kind or "image" in kind
+
+
 def _build_section_payloads(
     doc_hash: str,
     paper_id: str,
     paper_title: str,
-    section_groups: Dict[str, List[Dict[str, Any]]],
-    section_order: List[str],
-) -> Dict[str, Any]:
+    section_groups: dict[str, list[dict[str, Any]]],
+    section_order: list[str],
+) -> dict[str, Any]:
     """构建章节 payloads
 
     Args:
@@ -345,26 +389,36 @@ def _build_section_payloads(
         Dict[str, Any]: 章节 payloads
     """
     section_ids = [f"{paper_id}_sec_{idx}" for idx, _ in enumerate(section_order)]
-    section_id_map = {section_name: section_ids[idx] for idx, section_name in enumerate(section_order)}
+    section_id_map = {
+        section_name: section_ids[idx] for idx, section_name in enumerate(section_order)
+    }
     section_docs = []
     section_metas = []
 
     for idx, section_name in enumerate(section_order):
         section_items = section_groups.get(section_name, [])
-        section_doc = "\n\n".join(item["text"] for item in section_items).strip()
+        # 章节级正文只拼散文分块：表格/图片分块序列化后很长，会把章节正文挤到后面。
+        # 它们仍以元素级记录入索引；整节没有散文时保留全部内容，避免章节记录为空。
+        prose_items = [
+            item for item in section_items if not _is_non_prose_item(item["metadata"])
+        ] or section_items
+        section_doc = "\n\n".join(item["text"] for item in prose_items).strip()
         section_docs.append(section_doc)
         pages = [_coerce_page(item["metadata"].get("page")) for item in section_items]
         section_title = _leaf_title_from_section_key(section_name)
-        is_noise_section = is_noise_section_metadata({
-            "section_title": section_title,
-            "section_hierarchy": section_name,
-        })
+        is_noise_section = is_noise_section_metadata(
+            {
+                "section_title": section_title,
+                "section_hierarchy": section_name,
+            }
+        )
         section_meta = {
             "level": "section",
             "section_id": section_ids[idx],
             "parent_id": paper_id,
             "paper_id": paper_id,
             "title": paper_title,
+            "paper_title": paper_title,
             "section_title": section_title,
             "section_hierarchy": section_name,
             "section_number": str(idx + 1),
@@ -374,6 +428,36 @@ def _build_section_payloads(
             "doc_hash": doc_hash,
             "is_noise_section": is_noise_section,
         }
+        # 章节级引用也要能带出该章节内嵌图片（跨页汇总，去重后最多 3 张）
+        section_images: list[dict[str, Any]] = []
+        seen_image_urls = set()
+        for item in section_items:
+            raw_images = item["metadata"].get("images")
+            if not raw_images:
+                continue
+            if isinstance(raw_images, str):
+                try:
+                    parsed_images = json.loads(raw_images)
+                except json.JSONDecodeError:
+                    continue
+            else:
+                parsed_images = raw_images
+            if not isinstance(parsed_images, list):
+                continue
+            for entry in parsed_images:
+                if not isinstance(entry, dict):
+                    continue
+                url = str(entry.get("url") or "")
+                if not url or url in seen_image_urls:
+                    continue
+                seen_image_urls.add(url)
+                section_images.append(entry)
+                if len(section_images) >= 3:
+                    break
+            if len(section_images) >= 3:
+                break
+        if section_images:
+            section_meta["images"] = json.dumps(section_images, ensure_ascii=False)
         section_metas.append(section_meta)
 
     return {
@@ -389,9 +473,9 @@ def _build_element_payloads(
     doc_hash: str,
     paper_id: str,
     paper_title: str,
-    child_items: List[Dict[str, Any]],
-    section_names: List[str],
-) -> Dict[str, Any]:
+    child_items: list[dict[str, Any]],
+    section_names: list[str],
+) -> dict[str, Any]:
     """构建元素 payloads
 
     Args:
@@ -405,25 +489,31 @@ def _build_element_payloads(
         Dict[str, Any]: 元素 payloads
     """
     section_index_map = {name: idx for idx, name in enumerate(section_names)}
-    per_section_position: Dict[str, int] = defaultdict(int)
-    element_ids: List[str] = []
-    element_docs: List[str] = []
-    element_metas: List[Dict[str, Any]] = []
+    per_section_position: dict[str, int] = defaultdict(int)
+    element_ids: list[str] = []
+    element_docs: list[str] = []
+    element_metas: list[dict[str, Any]] = []
 
     for global_idx, item in enumerate(child_items):
         text = item["text"]
         meta = item["metadata"]
         section_key = _section_key_from_meta(meta)
         section_title = _leaf_title_from_section_key(section_key)
-        is_noise_section = is_noise_section_metadata({
-            "section_title": section_title,
-            "section_hierarchy": section_key,
-        })
+        is_noise_section = is_noise_section_metadata(
+            {
+                "section_title": section_title,
+                "section_hierarchy": section_key,
+            }
+        )
         section_idx = section_index_map.get(section_key, -1)
         section_id = f"{paper_id}_sec_{section_idx}" if section_idx >= 0 else ""
         per_section_position[section_key] += 1
         position_in_section = per_section_position[section_key]
-        element_id = f"{section_id}_elem_{position_in_section - 1}" if section_id else f"{paper_id}_elem_{global_idx}"
+        element_id = (
+            f"{section_id}_elem_{position_in_section - 1}"
+            if section_id
+            else f"{paper_id}_elem_{global_idx}"
+        )
         element_meta = {
             "level": "element",
             "element_id": element_id,
@@ -441,6 +531,10 @@ def _build_element_payloads(
             "text_content": text,
             "is_noise_section": is_noise_section,
         }
+        # 图片元数据以 JSON 字符串透传，供检索结果在回答末尾展示原图。
+        images_json = meta.get("images")
+        if images_json:
+            element_meta["images"] = images_json
         element_ids.append(element_id)
         element_docs.append(_build_element_retrieval_text(text, section_title))
         element_metas.append(element_meta)
@@ -455,8 +549,8 @@ def _build_element_payloads(
 def build_hierarchical_document_payloads(
     doc_hash: str,
     doc_file: str,
-    chunk_items: List[Dict[str, Any]],
-) -> Dict[str, Dict[str, Any]]:
+    chunk_items: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
     """构建分层文档 payloads
 
     Args:
@@ -469,16 +563,19 @@ def build_hierarchical_document_payloads(
     """
     normalized_items = normalize_chunk_items(chunk_items=chunk_items, doc_hash=doc_hash)
     paper_id = f"{doc_hash}_paper"
-    paper_title = os.path.basename(doc_file)
+    paper_title = _resolve_paper_title(normalized_items, doc_file)
     abstract_text = _extract_abstract_text(normalized_items)
     body_items = [
-        item for item in normalized_items
+        item
+        for item in normalized_items
         if not _is_reference_section(item["metadata"]) and not _is_abstract_item(item)
     ]
     if not body_items and not abstract_text:
         body_items = normalized_items
     child_items, section_groups, section_order = _collect_sections(body_items)
-    page_count = max((_coerce_page(item["metadata"].get("page")) for item in normalized_items), default=0)
+    page_count = max(
+        (_coerce_page(item["metadata"].get("page")) for item in normalized_items), default=0
+    )
     section_payload = _build_section_payloads(
         doc_hash=doc_hash,
         paper_id=paper_id,
@@ -499,6 +596,7 @@ def build_hierarchical_document_payloads(
             doc_hash=doc_hash,
             doc_file=doc_file,
             paper_id=paper_id,
+            paper_title=paper_title,
             abstract_text=abstract_text,
             page_count=page_count,
             section_names=section_payload["names"],

@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Docling Document 专用学术分块器（HybridChunker + 学术增强）。"""
 
 from __future__ import annotations
@@ -6,12 +5,16 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from loguru import logger
 
-from app.core.rag_defaults import DEFAULT_CHUNK_OVERLAP, DEFAULT_CHUNK_SIZE, EMBEDDING_MODEL_NAME, EMBEDDING_MODEL_DIRNAME
+from app.core.rag_common import strip_formula_placeholders
+from app.core.rag_defaults import (
+    DEFAULT_CHUNK_OVERLAP,
+    DEFAULT_CHUNK_SIZE,
+    EMBEDDING_MODEL_NAME,
+)
 
 
 def load_hybrid_chunker():
@@ -26,15 +29,16 @@ def load_hybrid_chunker():
 @dataclass
 class DoclingEnhancedMetadata:
     """Docling 增强元数据类"""
+
     chunk_id: str  # 分块唯一标识
     token_count: int  # 令牌数量
     level: str = "element"  # 层级
     section_title: str = ""  # 章节标题
-    page: Optional[int] = None  # 页码
+    page: int | None = None  # 页码
     source_type: str = "text"  # 源类型
-    section_hierarchy: List[str] = field(default_factory=list)  # 章节层次结构
+    section_hierarchy: list[str] = field(default_factory=list)  # 章节层次结构
 
-    def to_chunk_metadata(self) -> Dict[str, Any]:
+    def to_chunk_metadata(self) -> dict[str, Any]:
         """将元数据转换为分块元数据字典"""
         return {
             "chunk_id": self.chunk_id,
@@ -49,7 +53,8 @@ class DoclingEnhancedMetadata:
 
 class DoclingAcademicChunker:
     """Docling 学术分块器"""
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+
+    def __init__(self, config: dict[str, Any] | None = None):
         """初始化学术分块器
 
         Args:
@@ -57,8 +62,8 @@ class DoclingAcademicChunker:
         """
         try:
             hybrid_chunker_cls = load_hybrid_chunker()
-        except ImportError:
-            raise ImportError("Docling HybridChunker 不可用")
+        except ImportError as exc:
+            raise ImportError("Docling HybridChunker 不可用") from exc
 
         # 默认配置
         self.config = config or {
@@ -95,7 +100,9 @@ class DoclingAcademicChunker:
         try:
             if local_dir and os.path.isdir(local_dir):
                 logger.info(f"从本地缓存加载分词器: {local_dir}")
-                return AutoTokenizer.from_pretrained(local_dir, trust_remote_code=True, local_files_only=True)
+                return AutoTokenizer.from_pretrained(
+                    local_dir, trust_remote_code=True, local_files_only=True
+                )
         except Exception as e:
             logger.warning(f"加载本地分词器失败: {e}")
 
@@ -111,7 +118,7 @@ class DoclingAcademicChunker:
             logger.warning(f"下载分词器失败: {e}")
             return None
 
-    def chunk_document(self, doc: Any) -> List[Tuple[str, Dict[str, Any]]]:
+    def chunk_document(self, doc: Any) -> list[tuple[str, dict[str, Any]]]:
         """对文档进行分块
 
         Args:
@@ -120,9 +127,9 @@ class DoclingAcademicChunker:
         Returns:
             分块列表，每个元素为 (文本, 元数据) 元组
         """
-        chunks: List[Tuple[str, Dict[str, Any]]] = []
+        chunks: list[tuple[str, dict[str, Any]]] = []
         for i, chunk in enumerate(self.hybrid_chunker.chunk(doc)):
-            text = (getattr(chunk, "text", "") or "").strip()
+            text = strip_formula_placeholders(getattr(chunk, "text", "") or "").strip()
             if not text:
                 continue
 
@@ -161,14 +168,14 @@ class DoclingAcademicChunker:
         return getattr(chunk, "meta", None) or getattr(chunk, "metadata", None)
 
     @staticmethod
-    def _normalize_heading_values(values: Any) -> List[str]:
+    def _normalize_heading_values(values: Any) -> list[str]:
         """标准化标题值"""
         if values is None:
             return []
         if isinstance(values, str):
             text = values.strip()
             return [text] if text else []
-        normalized: List[str] = []
+        normalized: list[str] = []
         if isinstance(values, (list, tuple)):
             for value in values:
                 text = str(value or "").strip()
@@ -177,7 +184,7 @@ class DoclingAcademicChunker:
         return normalized
 
     @staticmethod
-    def _extract_page_from_prov_entries(prov_entries: Any) -> Optional[int]:
+    def _extract_page_from_prov_entries(prov_entries: Any) -> int | None:
         """从提供条目提取页码"""
         if not isinstance(prov_entries, (list, tuple)):
             return None
@@ -190,7 +197,7 @@ class DoclingAcademicChunker:
                 return page_no
         return None
 
-    def _extract_section_hierarchy(self, chunk: Any) -> List[str]:
+    def _extract_section_hierarchy(self, chunk: Any) -> list[str]:
         """提取章节层次结构"""
         md = self._chunk_meta(chunk)
         if md is not None:
@@ -203,7 +210,7 @@ class DoclingAcademicChunker:
             return values
         return []
 
-    def _extract_page(self, chunk: Any) -> Optional[int]:
+    def _extract_page(self, chunk: Any) -> int | None:
         """提取页码"""
         # 尝试从分块直接获取页码
         for attr in ("page_no", "page"):
@@ -230,15 +237,17 @@ class DoclingAcademicChunker:
         doc_items = getattr(md, "doc_items", None)
         if isinstance(doc_items, (list, tuple)):
             for item in doc_items:
-                prov_entries = item.get("prov") if isinstance(item, dict) else getattr(item, "prov", None)
+                prov_entries = (
+                    item.get("prov") if isinstance(item, dict) else getattr(item, "prov", None)
+                )
                 page = self._extract_page_from_prov_entries(prov_entries)
                 if page is not None:
                     return page
         return None
 
-    def _extract_doc_item_labels(self, chunk: Any) -> List[str]:
+    def _extract_doc_item_labels(self, chunk: Any) -> list[str]:
         """提取文档项目标签"""
-        labels: List[str] = []
+        labels: list[str] = []
         md = self._chunk_meta(chunk)
         if md is None:
             return labels
@@ -260,10 +269,7 @@ class DoclingAcademicChunker:
         labels = self._extract_doc_item_labels(chunk)
         if any("table" in label for label in labels):
             return "table"
-        if any(
-            "figure" in label or "picture" in label or "image" in label
-            for label in labels
-        ):
+        if any("figure" in label or "picture" in label or "image" in label for label in labels):
             return "figure"
         return "text"
 
@@ -278,7 +284,11 @@ class DoclingAcademicChunker:
                     return_attention_mask=False,
                     return_token_type_ids=False,
                 )
-                input_ids = encoded.get("input_ids") if isinstance(encoded, dict) else getattr(encoded, "input_ids", None)
+                input_ids = (
+                    encoded.get("input_ids")
+                    if isinstance(encoded, dict)
+                    else getattr(encoded, "input_ids", None)
+                )
                 if isinstance(input_ids, list):
                     if input_ids and isinstance(input_ids[0], list):
                         return len(input_ids[0])
@@ -291,7 +301,9 @@ class DoclingAcademicChunker:
         return zh + en
 
 
-def create_docling_academic_chunker(config: Optional[Dict[str, Any]] = None) -> Optional[DoclingAcademicChunker]:
+def create_docling_academic_chunker(
+    config: dict[str, Any] | None = None,
+) -> DoclingAcademicChunker | None:
     """创建 Docling 学术分块器
 
     Args:

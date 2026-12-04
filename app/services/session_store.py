@@ -3,9 +3,10 @@ import sqlite3
 import threading
 import time
 import uuid
-from typing import Dict, List
 
 from loguru import logger
+
+from app.core.session_memory import normalize_session_memory
 
 
 def now_ms() -> int:
@@ -14,6 +15,25 @@ def now_ms() -> int:
 
 def now() -> int:
     return int(time.time())
+
+
+TITLE_LIMIT = 40
+
+
+def derive_session_title(message: str, limit: int = TITLE_LIMIT) -> str:
+    """由首条提问生成会话标题：压缩空白、按长度截断，且不切断英文单词。"""
+    text = " ".join(str(message or "").split())
+    if not text:
+        return "新对话"
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    nxt = text[limit : limit + 1]
+    if cut[-1:].isascii() and cut[-1:].isalnum() and nxt.isascii() and nxt.isalnum():
+        space = cut.rfind(" ")
+        if space > 0:
+            cut = cut[:space]
+    return cut.rstrip(" ，。,.、;；:：?？!！") + "…"
 
 
 class SessionStore:
@@ -42,9 +62,15 @@ class SessionStore:
                         created_at INTEGER NOT NULL,
                         updated_at INTEGER NOT NULL,
                         history TEXT NOT NULL DEFAULT '[]',
-                        summary TEXT NOT NULL DEFAULT ''
+                        summary TEXT NOT NULL DEFAULT '',
+                        meta TEXT NOT NULL DEFAULT '{}'
                     )
                 """)
+                columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(sessions)").fetchall()
+                }
+                if "meta" not in columns:
+                    conn.execute("ALTER TABLE sessions ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'")
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS idx_sessions_updated
                     ON sessions(updated_at DESC)
@@ -58,29 +84,51 @@ class SessionStore:
         return timestamp // 1000 if timestamp > current_time_sec * 1000 else timestamp
 
     @staticmethod
-    def _history_to_messages(history) -> List[Dict[str, str]]:
+    def _history_to_messages(history, turn_meta=None) -> list[dict]:
         messages = []
-        for question, answer in SessionStore._normalize_history(history):
-            messages.extend([
-                {"role": "user", "content": question or ""},
-                {"role": "assistant", "content": answer or ""},
-            ])
+        turns = turn_meta if isinstance(turn_meta, list) else []
+        for index, (question, answer) in enumerate(SessionStore._normalize_history(history)):
+            messages.append({"role": "user", "content": question or ""})
+            assistant = {"role": "assistant", "content": answer or ""}
+            meta = turns[index] if index < len(turns) else None
+            if isinstance(meta, dict):
+                if isinstance(meta.get("sources"), list) and meta["sources"]:
+                    assistant["sources"] = meta["sources"]
+                if isinstance(meta.get("images"), list) and meta["images"]:
+                    assistant["images"] = meta["images"]
+            messages.append(assistant)
         return messages
 
     @staticmethod
-    def _normalize_history(history) -> List[List[str]]:
+    def _normalize_history(history) -> list[list[str]]:
         if not isinstance(history, list):
             return []
         normalized_history = []
         for pair in history:
             if isinstance(pair, list) and len(pair) == 2:
-                normalized_history.append([
-                    "" if pair[0] is None else str(pair[0]),
-                    "" if pair[1] is None else str(pair[1]),
-                ])
+                normalized_history.append(
+                    [
+                        "" if pair[0] is None else str(pair[0]),
+                        "" if pair[1] is None else str(pair[1]),
+                    ]
+                )
         return normalized_history
 
-    def is_session_expired(self, session_data: Dict) -> bool:
+    @staticmethod
+    def _migrate_title(title: str, history: list) -> str:
+        """旧版本按 message[:24] 生成标题，读取时按新规则改写一次。"""
+        if title == "新对话" or len(title) != 24 or not history:
+            return title
+        first = ""
+        if isinstance(history[0], (list, tuple)) and history[0]:
+            first = str(history[0][0] or "")
+        if len(first) <= 24:
+            return title
+        if " ".join(first.split()).startswith(title):
+            return derive_session_title(first)
+        return title
+
+    def is_session_expired(self, session_data: dict) -> bool:
         created_at = session_data.get("created_at", 0)
         if created_at == 0:
             return False
@@ -89,13 +137,13 @@ class SessionStore:
         expiry_seconds = self.expiry_days * 24 * 60 * 60
         return current_time_sec - created_at_sec > expiry_seconds
 
-    def load(self) -> Dict[str, Dict]:
+    def load(self) -> dict[str, dict]:
         try:
             with self._db_lock:
                 conn = self._connect()
                 try:
                     rows = conn.execute(
-                        "SELECT id, title, created_at, updated_at, history, summary FROM sessions"
+                        "SELECT id, title, created_at, updated_at, history, summary, meta FROM sessions"
                     ).fetchall()
                 finally:
                     conn.close()
@@ -109,13 +157,16 @@ class SessionStore:
                 history = self._normalize_history(json_loads_safe(row["history"]))
             except Exception:
                 history = []
+            raw_meta = json_loads_safe(row["meta"])
+            parsed_meta = raw_meta if isinstance(raw_meta, dict) else {}
 
             session_data = {
-                "title": row["title"] or "新对话",
+                "title": self._migrate_title(row["title"] or "新对话", history),
                 "created_at": row["created_at"],
                 "updated_at": row["updated_at"],
                 "history": history,
                 "summary": row["summary"] or "",
+                "meta": parsed_meta,
             }
             if self.is_session_expired(session_data):
                 continue
@@ -123,11 +174,43 @@ class SessionStore:
 
         return sessions
 
-    def save(self, sessions: Dict[str, Dict]) -> None:
+    @staticmethod
+    def _session_row(session_id: str, data: dict) -> tuple:
+        return (
+            session_id,
+            data.get("title", "新对话"),
+            data.get("created_at", now_ms()),
+            data.get("updated_at", now_ms()),
+            json_dumps_safe(data.get("history", [])),
+            data.get("summary", ""),
+            json_dumps_safe(data.get("meta", {})),
+        )
+
+    def save_session(self, session_id: str, session_data: dict) -> None:
+        """只写入单个会话，避免每轮问答全表 DELETE + 重插。"""
+        if self.is_session_expired(session_data):
+            return
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        "INSERT INTO sessions (id, title, created_at, updated_at, history, summary, meta) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                        "ON CONFLICT(id) DO UPDATE SET "
+                        "title=excluded.title, updated_at=excluded.updated_at, "
+                        "history=excluded.history, summary=excluded.summary, meta=excluded.meta",
+                        self._session_row(session_id, session_data),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.error(f"failed to save session {session_id}: {exc}")
+
+    def save(self, sessions: dict[str, dict]) -> None:
         valid_sessions = {
-            sid: data
-            for sid, data in sessions.items()
-            if not self.is_session_expired(data)
+            sid: data for sid, data in sessions.items() if not self.is_session_expired(data)
         }
         try:
             with self._db_lock:
@@ -135,19 +218,11 @@ class SessionStore:
                 try:
                     conn.execute("DELETE FROM sessions")
                     rows = [
-                        (
-                            sid,
-                            data.get("title", "新对话"),
-                            data.get("created_at", now_ms()),
-                            data.get("updated_at", now_ms()),
-                            json_dumps_safe(data.get("history", [])),
-                            data.get("summary", ""),
-                        )
-                        for sid, data in valid_sessions.items()
+                        self._session_row(sid, data) for sid, data in valid_sessions.items()
                     ]
                     conn.executemany(
-                        "INSERT INTO sessions (id, title, created_at, updated_at, history, summary) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO sessions (id, title, created_at, updated_at, history, summary, meta) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
                         rows,
                     )
                     conn.commit()
@@ -156,7 +231,7 @@ class SessionStore:
         except Exception as exc:
             logger.error(f"failed to save sessions: {exc}")
 
-    def ensure_session(self, sessions: Dict[str, Dict], session_id: str) -> Dict:
+    def ensure_session(self, sessions: dict[str, dict], session_id: str) -> dict:
         current_ms = now_ms()
         if session_id not in sessions:
             sessions[session_id] = {
@@ -165,11 +240,13 @@ class SessionStore:
                 "created_at": current_ms,
                 "history": [],
                 "summary": "",
+                "meta": {},
             }
         else:
             sessions[session_id]["updated_at"] = current_ms
             sessions[session_id].setdefault("created_at", current_ms)
             sessions[session_id].setdefault("summary", "")
+            sessions[session_id].setdefault("meta", {})
         return sessions[session_id]
 
     @staticmethod
@@ -180,7 +257,7 @@ class SessionStore:
         except ValueError:
             return False
 
-    def list_sessions(self, sessions: Dict[str, Dict]) -> List[Dict]:
+    def list_sessions(self, sessions: dict[str, dict]) -> list[dict]:
         items = [
             {
                 "id": sid,
@@ -193,7 +270,7 @@ class SessionStore:
         items.sort(key=lambda item: item["updated_at"], reverse=True)
         return items
 
-    def get_session_payload(self, sessions: Dict[str, Dict], session_id: str) -> Dict:
+    def get_session_payload(self, sessions: dict[str, dict], session_id: str) -> dict:
         if session_id not in sessions:
             raise KeyError(session_id)
         session = sessions[session_id]
@@ -208,45 +285,158 @@ class SessionStore:
             "id": session_id,
             "title": session.get("title", "新对话"),
             "summary": session.get("summary", ""),
-            "messages": self._history_to_messages(session.get("history", [])),
+            "messages": self._history_to_messages(
+                session.get("history", []),
+                (session.get("meta") or {}).get("turns"),
+            ),
+            "memory": normalize_session_memory((session.get("meta") or {}).get("memory")),
         }
 
-    def create_session(self, sessions: Dict[str, Dict], session_id: str) -> Dict:
+    def create_session(self, sessions: dict[str, dict], session_id: str) -> dict:
         session = self.ensure_session(sessions, session_id)
-        self.save(sessions)
+        self.save_session(session_id, session)
         return session
 
-    def rename_session(self, sessions: Dict[str, Dict], session_id: str, title: str) -> None:
+    def rename_session(self, sessions: dict[str, dict], session_id: str, title: str) -> None:
         if session_id not in sessions:
             raise KeyError(session_id)
         sessions[session_id]["title"] = title[:100]
         sessions[session_id]["updated_at"] = now_ms()
-        self.save(sessions)
+        self.save_session(session_id, sessions[session_id])
 
-    def delete_session(self, sessions: Dict[str, Dict], session_id: str) -> bool:
+    def delete_session(self, sessions: dict[str, dict], session_id: str) -> bool:
         removed = sessions.pop(session_id, None)
         if removed is not None:
             self.save(sessions)
             return True
         return False
 
-    def clear_sessions(self, sessions: Dict[str, Dict]) -> None:
+    def delete_sessions(self, sessions: dict[str, dict], session_ids: list[str]) -> list[str]:
+        deleted = [
+            session_id for session_id in session_ids if sessions.pop(session_id, None) is not None
+        ]
+        if deleted:
+            self.save(sessions)
+        return deleted
+
+    def clear_sessions(self, sessions: dict[str, dict]) -> None:
         sessions.clear()
         self.save(sessions)
 
-    def store_chat_turn(self, sessions: Dict[str, Dict], session_id: str, message: str, answer: str) -> List[List[str]]:
+    def store_chat_turn(
+        self,
+        sessions: dict[str, dict],
+        session_id: str,
+        message: str,
+        answer: str,
+        sources=None,
+        images=None,
+        memory=None,
+    ) -> list[list[str]]:
         session = self.ensure_session(sessions, session_id)
         final_history = session.get("history", []) + [[message, answer]]
         session["history"] = final_history
+        # 每个回合的引用原文/图片随会话落盘，重新打开会话时仍可展开引用来源
+        meta = session.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+            session["meta"] = meta
+        turns = meta.setdefault("turns", [])
+        if not isinstance(turns, list):
+            turns = []
+            meta["turns"] = turns
+        while len(turns) < len(final_history) - 1:
+            turns.append({})
+        turns.append(
+            {
+                "sources": sources if isinstance(sources, list) else [],
+                "images": images if isinstance(images, list) else [],
+            }
+        )
+        if isinstance(memory, dict):
+            meta["memory"] = normalize_session_memory(memory)
         if session["title"] == "新对话":
-            session["title"] = message[:24]
+            session["title"] = derive_session_title(message)
+        session["updated_at"] = now_ms()
+        self.save_session(session_id, session)
+        return final_history
+
+    def store_session_memory(self, sessions: dict[str, dict], session_id: str, memory) -> dict:
+        session = self.ensure_session(sessions, session_id)
+        meta = session.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+            session["meta"] = meta
+        normalized = normalize_session_memory(memory)
+        meta["memory"] = normalized
+        session["updated_at"] = now_ms()
+        self.save_session(session_id, session)
+        return normalized
+
+    @staticmethod
+    def _question_key(value) -> str:
+        return " ".join(str(value or "").split()).rstrip("…")[:80]
+
+    @classmethod
+    def _question_matches(cls, value, deleted_key: str) -> bool:
+        key = cls._question_key(value)
+        return bool(
+            key and deleted_key and (key.startswith(deleted_key) or deleted_key.startswith(key))
+        )
+
+    def delete_turn(
+        self,
+        sessions: dict[str, dict],
+        session_id: str,
+        turn_index: int,
+    ) -> dict | None:
+        """删除一整轮问答，并清理该轮在会话记忆中的对应条目。"""
+        if session_id not in sessions:
+            raise KeyError(session_id)
+        session = sessions[session_id]
+        history = self._normalize_history(session.get("history"))
+        if turn_index < 0 or turn_index >= len(history):
+            return None
+
+        deleted_question = history[turn_index][0]
+        deleted_key = self._question_key(deleted_question)
+        history.pop(turn_index)
+        session["history"] = history
+
+        meta = session.get("meta")
+        if not isinstance(meta, dict):
+            meta = {}
+            session["meta"] = meta
+        turns = meta.get("turns")
+        if isinstance(turns, list) and turn_index < len(turns):
+            turns.pop(turn_index)
+            meta["turns"] = turns
+
+        memory = normalize_session_memory(meta.get("memory"))
+        if deleted_key:
+            memory["answered_points"] = [
+                item
+                for item in memory["answered_points"]
+                if not self._question_matches(item.get("question"), deleted_key)
+            ]
+            memory["open_questions"] = [
+                item
+                for item in memory["open_questions"]
+                if not self._question_matches(item.get("question"), deleted_key)
+            ]
+            if self._question_matches(memory["topic"], deleted_key):
+                next_question = history[0][0] if history else ""
+                memory["topic"] = " ".join(str(next_question).split())[:120]
+        memory["updated_at"] = now_ms()
+        meta["memory"] = memory
+
         session["updated_at"] = now_ms()
         self.save(sessions)
-        return final_history
+        return self.get_session_payload(sessions, session_id)
 
     def apply_compression_result(
         self,
-        sessions: Dict[str, Dict],
+        sessions: dict[str, dict],
         session_id: str,
         history_to_compress,
         updated_history,
@@ -259,6 +449,28 @@ class SessionStore:
             return False
         sessions[session_id]["history"] = updated_history
         sessions[session_id]["summary"] = updated_summary
+        # 历史被压缩后，按原问答对重新对齐每个回合的引用元数据，避免错挂到别的回答
+        meta = sessions[session_id].get("meta")
+        if isinstance(meta, dict):
+            old_turns = meta.get("turns")
+            if isinstance(old_turns, list):
+                used = set()
+                aligned = []
+                for pair in updated_history or []:
+                    match_index = None
+                    for idx, old_pair in enumerate(current_session_history):
+                        if idx in used or old_pair != pair:
+                            continue
+                        match_index = idx
+                        break
+                    if match_index is None:
+                        aligned.append({})
+                    else:
+                        used.add(match_index)
+                        aligned.append(
+                            old_turns[match_index] if match_index < len(old_turns) else {}
+                        )
+                meta["turns"] = aligned
         self.save(sessions)
         return True
 
@@ -266,6 +478,7 @@ class SessionStore:
 def json_dumps_safe(obj) -> str:
     try:
         import json
+
         return json.dumps(obj, ensure_ascii=False, default=str)
     except Exception:
         return "[]"
@@ -274,6 +487,7 @@ def json_dumps_safe(obj) -> str:
 def json_loads_safe(text) -> object:
     try:
         import json
+
         return json.loads(text)
     except Exception:
         return []

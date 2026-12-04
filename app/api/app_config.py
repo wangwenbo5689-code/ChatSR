@@ -10,16 +10,23 @@ import argparse
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Tuple
+from typing import Any
 
+from app.core.config_loader import (
+    get_bool,
+    get_int,
+    get_str,
+    load_config,
+)
+from app.core.llm_settings_store import merge_llm_settings
 from app.core.rag_defaults import (
     API_GENERATE_MODEL_TYPES,
+    DEFAULT_ALLOWED_EXTS,
     DEFAULT_API_BASE_URL,
     DEFAULT_API_MODEL_NAME,
     DEFAULT_API_PROTOCOL,
     DEFAULT_API_TIMEOUT,
     DEFAULT_API_VERSION,
-    DEFAULT_ALLOWED_EXTS,
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
     DEFAULT_CORS_ORIGINS,
@@ -38,6 +45,7 @@ from app.core.rag_defaults import (
 # 设置 HuggingFace 镜像站点，加速模型下载
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
 
+
 # ============================================================
 # ApiRuntimeConfig - 运行时配置数据类
 #
@@ -49,27 +57,29 @@ class ApiRuntimeConfig:
     """API 运行时配置（不可变数据类）"""
 
     # -------- 路径配置 --------
-    project_root: Path           # 项目根目录
-    data_dir: Path             # 数据目录 (data/)
-    local_corpus_dir: Path     # 本地语料目录 (data/local_corpus/)
-    session_store_path: str     # 会话存储文件路径
-    index_html_path: Path       # 前端首页路径
-    static_dir: Path           # 静态文件目录
+    project_root: Path  # 项目根目录
+    data_dir: Path  # 数据目录 (data/)
+    local_corpus_dir: Path  # 本地语料目录 (data/local_corpus/)
+    session_store_path: str  # 会话存储文件路径
 
     # -------- 文件上传配置 --------
-    allowed_exts: Tuple[str, ...]      # 允许上传的文件扩展名
-    max_files_per_upload: int           # 单次上传最大文件数
-    max_file_size_mb: int              # 单个文件最大大小 (MB)
+    allowed_exts: tuple[str, ...]  # 允许上传的文件扩展名
+    max_files_per_upload: int  # 单次上传最大文件数
+    max_file_size_mb: int  # 单个文件最大大小 (MB)
 
     # -------- CORS 配置 --------
-    cors_origins: Tuple[str, ...]       # 允许的跨域来源
+    cors_origins: tuple[str, ...]  # 允许的跨域来源
 
     # -------- 生成与检索配置 --------
-    generation_limits: Dict[str, Any]    # 生成参数限制
-    retrieval_strategy: Dict[str, Any]   # 检索策略配置
+    generation_limits: dict[str, Any]  # 生成参数限制
+    retrieval_strategy: dict[str, Any]  # 检索策略配置
 
     # -------- 模型初始化参数 --------
-    model_init_kwargs: Dict[str, object]  # 传递给模型的参数
+    model_init_kwargs: dict[str, object]  # 传递给模型的参数
+
+    # -------- HTTP 服务监听（放在末尾，带默认值） --------
+    server_host: str = "127.0.0.1"
+    server_port: int = 8000
 
 
 # ============================================================
@@ -81,43 +91,74 @@ class ApiRuntimeConfig:
 # 返回: (namespace, unknown_args) 元组
 # ============================================================
 def parse_runtime_args():
-    """解析 CLI 参数"""
+    """解析 CLI 参数。
+
+    默认值优先级：命令行参数 > 环境变量 > config.ini > 内置默认值。
+    （命令行显式传入时由 argparse 覆盖；否则用下面计算出的 default。）
+    """
     # 获取项目根目录 (向上两级)
     project_root = Path(__file__).resolve().parents[2]
 
-    parser = argparse.ArgumentParser(
-        description="ChatSR - 基于 FastAPI 的本地 RAG 问答服务"
+    # 加载 config.ini（不存在则返回空字典，自动回退到内置默认值）
+    # 页面保存的 LLM API 设置作为本地覆盖，优先级高于 config.ini、低于环境变量。
+    cfg = merge_llm_settings(load_config())
+
+    def _env(*names: str) -> str | None:
+        """返回第一个非空环境变量的值。"""
+        for name in names:
+            value = os.getenv(name)
+            if value:
+                return value
+        return None
+
+    parser = argparse.ArgumentParser(description="ChatSR - 基于 FastAPI 的本地 RAG 问答服务")
+
+    # -------- HTTP 服务监听 --------
+    parser.add_argument(
+        "--host",
+        type=str,
+        default=_env("CHATSR_HOST") or get_str(cfg, "host", "127.0.0.1"),
+        help="服务监听地址 (默认: 127.0.0.1；需要局域网访问时显式改为 0.0.0.0)",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(_env("CHATSR_PORT") or get_int(cfg, "port", 8000)),
+        help="服务监听端口 (默认: 8000)",
     )
 
     # -------- 模型配置 --------
     parser.add_argument(
         "--gen_model_type",
         type=str,
-        default=os.getenv("CHATSR_GEN_MODEL_TYPE", DEFAULT_GENERATE_MODEL_TYPE),
+        default=_env("CHATSR_GEN_MODEL_TYPE")
+        or get_str(cfg, "gen_model_type", DEFAULT_GENERATE_MODEL_TYPE),
         help=f"生成模型类型 (默认: {DEFAULT_GENERATE_MODEL_TYPE})",
     )
     parser.add_argument(
         "--gen_model_name",
         type=str,
-        default=os.getenv("CHATSR_GEN_MODEL_NAME", DEFAULT_GENERATE_MODEL_NAME),
+        default=_env("CHATSR_GEN_MODEL_NAME")
+        or get_str(cfg, "gen_model_name", DEFAULT_GENERATE_MODEL_NAME),
         help=f"生成模型名称 (默认: {DEFAULT_GENERATE_MODEL_NAME})",
     )
     parser.add_argument(
         "--lora_model",
         type=str,
-        default=None,
+        default=_env("CHATSR_LORA_MODEL") or get_str(cfg, "lora_model", None),
         help="LoRA 模型路径 (可选)",
     )
     parser.add_argument(
         "--rerank_model_name",
         type=str,
-        default=DEFAULT_RERANK_MODEL_NAME,
+        default=_env("CHATSR_RERANK_MODEL")
+        or get_str(cfg, "rerank_model_name", DEFAULT_RERANK_MODEL_NAME, as_path=True),
         help=f"重排模型名称或路径 (默认: {DEFAULT_RERANK_MODEL_NAME})",
     )
     parser.add_argument(
         "--device",
         type=str,
-        default=None,
+        default=_env("CHATSR_DEVICE") or get_str(cfg, "device", None),
         help="运行设备，如 'cuda' 或 'cpu' (默认: 自动选择)",
     )
 
@@ -125,7 +166,7 @@ def parse_runtime_args():
     parser.add_argument(
         "--corpus_files",
         type=str,
-        default="",
+        default=_env("CHATSR_CORPUS_FILES") or get_str(cfg, "corpus_files", ""),
         help="预加载的语料文件路径，多个用逗号分隔 (默认: 空)",
     )
     parser.add_argument(
@@ -143,13 +184,15 @@ def parse_runtime_args():
     parser.add_argument(
         "--chunk_size",
         type=int,
-        default=DEFAULT_CHUNK_SIZE,
+        default=int(_env("CHATSR_CHUNK_SIZE") or get_int(cfg, "chunk_size", DEFAULT_CHUNK_SIZE)),
         help=f"文档分块大小，按 token 计 (默认: {DEFAULT_CHUNK_SIZE})",
     )
     parser.add_argument(
         "--chunk_overlap",
         type=int,
-        default=DEFAULT_CHUNK_OVERLAP,
+        default=int(
+            _env("CHATSR_CHUNK_OVERLAP") or get_int(cfg, "chunk_overlap", DEFAULT_CHUNK_OVERLAP)
+        ),
         help=f"相邻分块之间的重叠 token 数 (默认: {DEFAULT_CHUNK_OVERLAP})",
     )
 
@@ -157,13 +200,19 @@ def parse_runtime_args():
     parser.add_argument(
         "--history_max_turns",
         type=int,
-        default=DEFAULT_HISTORY_SUMMARY_TURNS,
+        default=int(
+            _env("CHATSR_HISTORY_MAX_TURNS")
+            or get_int(cfg, "history_max_turns", DEFAULT_HISTORY_SUMMARY_TURNS)
+        ),
         help=f"生成历史摘要时使用的最近历史轮次 (默认: {DEFAULT_HISTORY_SUMMARY_TURNS})",
     )
     parser.add_argument(
         "--history_keep_last_turns",
         type=int,
-        default=DEFAULT_HISTORY_KEEP_TURNS,
+        default=int(
+            _env("CHATSR_HISTORY_KEEP_TURNS")
+            or get_int(cfg, "history_keep_last_turns", DEFAULT_HISTORY_KEEP_TURNS)
+        ),
         help=f"压缩后保留的最后几轮对话 (默认: {DEFAULT_HISTORY_KEEP_TURNS})",
     )
 
@@ -171,50 +220,54 @@ def parse_runtime_args():
     parser.add_argument(
         "--ollama_host",
         type=str,
-        default=os.getenv("OLLAMA_HOST", DEFAULT_OLLAMA_HOST),
+        default=_env("OLLAMA_HOST") or get_str(cfg, "ollama_host", DEFAULT_OLLAMA_HOST),
         help=f"Ollama 服务地址 (默认: {DEFAULT_OLLAMA_HOST})",
     )
 
-    # -------- Docling PDF 解析配置 --------
-    # OCR 配置：启用/禁用光学字符识别
     # -------- Hosted LLM API config --------
     parser.add_argument(
         "--api_base_url",
         type=str,
-        default=os.getenv("CHATSR_LLM_API_BASE_URL") or os.getenv("DEEPSEEK_BASE_URL") or DEFAULT_API_BASE_URL,
+        default=_env("CHATSR_LLM_API_BASE_URL", "DEEPSEEK_BASE_URL")
+        or get_str(cfg, "api_base_url", DEFAULT_API_BASE_URL),
         help=f"LLM API base URL (default: {DEFAULT_API_BASE_URL})",
     )
     parser.add_argument(
         "--api_key",
         type=str,
-        default=os.getenv("CHATSR_LLM_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or os.getenv("OPENAI_API_KEY"),
+        default=_env("CHATSR_LLM_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY")
+        or get_str(cfg, "api_key", None),
         help="LLM API key. Prefer environment variables instead of passing secrets on the command line.",
     )
     parser.add_argument(
         "--api_protocol",
         type=str,
-        default=os.getenv("CHATSR_LLM_API_PROTOCOL", DEFAULT_API_PROTOCOL),
+        default=_env("CHATSR_LLM_API_PROTOCOL")
+        or get_str(cfg, "api_protocol", DEFAULT_API_PROTOCOL),
         choices=("anthropic", "openai"),
         help=f"LLM API protocol (default: {DEFAULT_API_PROTOCOL})",
     )
     parser.add_argument(
         "--api_timeout",
         type=int,
-        default=int(os.getenv("CHATSR_LLM_API_TIMEOUT", str(DEFAULT_API_TIMEOUT))),
+        default=int(
+            _env("CHATSR_LLM_API_TIMEOUT") or get_int(cfg, "api_timeout", DEFAULT_API_TIMEOUT)
+        ),
         help=f"LLM API request timeout seconds (default: {DEFAULT_API_TIMEOUT})",
     )
     parser.add_argument(
         "--api_version",
         type=str,
-        default=os.getenv("CHATSR_LLM_API_VERSION", DEFAULT_API_VERSION),
+        default=_env("CHATSR_LLM_API_VERSION") or get_str(cfg, "api_version", DEFAULT_API_VERSION),
         help=f"Anthropic-compatible API version header (default: {DEFAULT_API_VERSION})",
     )
+
     # -------- Docling PDF config --------
     parser.add_argument(
         "--docling_use_ocr",
         dest="docling_use_ocr",
         action="store_true",
-        help="启用 Docling OCR 识别 (默认: 启用)",
+        help="启用 Docling OCR 识别",
     )
     parser.add_argument(
         "--no_docling_use_ocr",
@@ -222,14 +275,13 @@ def parse_runtime_args():
         action="store_false",
         help="禁用 Docling OCR 识别",
     )
-    parser.set_defaults(docling_use_ocr=True)
+    parser.set_defaults(docling_use_ocr=get_bool(cfg, "docling_use_ocr", True))
 
-    # 表格结构提取配置
     parser.add_argument(
         "--docling_table_structure",
         dest="docling_table_structure",
         action="store_true",
-        help="启用 Docling 表格结构提取 (TableFormer) (默认: 启用)",
+        help="启用 Docling 表格结构提取 (TableFormer)",
     )
     parser.add_argument(
         "--no_docling_table_structure",
@@ -237,14 +289,14 @@ def parse_runtime_args():
         action="store_false",
         help="禁用 Docling 表格结构提取",
     )
-    parser.set_defaults(docling_table_structure=True)
+    parser.set_defaults(docling_table_structure=get_bool(cfg, "docling_table_structure", True))
 
     # -------- 查询扩展配置 --------
     parser.add_argument(
         "--query_expansion",
         dest="query_expansion",
         action="store_true",
-        help="启用查询扩展 (子查询生成、意图分类) (默认: 启用)",
+        help="启用查询扩展 (子查询生成、意图分类)",
     )
     parser.add_argument(
         "--no_query_expansion",
@@ -252,13 +304,19 @@ def parse_runtime_args():
         action="store_false",
         help="禁用查询扩展",
     )
-    parser.set_defaults(query_expansion=True)
+    parser.set_defaults(query_expansion=get_bool(cfg, "query_expansion", True))
 
     # -------- Chroma 向量数据库配置 --------
     parser.add_argument(
         "--chroma_persist_directory",
         type=str,
-        default=str(project_root / "corpus_embs" / "chroma"),
+        default=_env("CHATSR_CHROMA_DIR")
+        or get_str(
+            cfg,
+            "chroma_persist_directory",
+            str(project_root / "corpus_embs" / "chroma"),
+            as_path=True,
+        ),
         help="Chroma 向量数据库持久化目录 (默认: corpus_embs/chroma)",
     )
 
@@ -283,29 +341,27 @@ def build_runtime_config(args) -> ApiRuntimeConfig:
     data_dir = project_root / "data"
 
     # 解析预加载语料文件
-    corpus_files = [
-        item.strip()
-        for item in (args.corpus_files or "").split(",")
-        if item.strip()
-    ]
+    corpus_files = [item.strip() for item in (args.corpus_files or "").split(",") if item.strip()]
 
     # ============================================================
     # 生成参数限制
     #
     # 用于校验用户请求的生成参数是否在合理范围内
     # ============================================================
-    generation_limits: Dict[str, Any] = default_generation_limits()
+    generation_limits: dict[str, Any] = default_generation_limits()
 
     # ============================================================
     # 检索策略配置
     #
     # 控制分层检索的各个环节参数
     # ============================================================
-    retrieval_strategy: Dict[str, Any] = default_retrieval_strategy()
+    retrieval_strategy: dict[str, Any] = default_retrieval_strategy()
     gen_model_type = str(args.gen_model_type or DEFAULT_GENERATE_MODEL_TYPE).strip().lower()
     gen_model_name = args.gen_model_name
     if gen_model_type in API_GENERATE_MODEL_TYPES and gen_model_name == DEFAULT_GENERATE_MODEL_NAME:
-        gen_model_name = os.getenv("CHATSR_LLM_MODEL") or os.getenv("DEEPSEEK_MODEL") or DEFAULT_API_MODEL_NAME
+        gen_model_name = (
+            os.getenv("CHATSR_LLM_MODEL") or os.getenv("DEEPSEEK_MODEL") or DEFAULT_API_MODEL_NAME
+        )
 
     # ============================================================
     # 构建并返回配置对象
@@ -316,51 +372,41 @@ def build_runtime_config(args) -> ApiRuntimeConfig:
         data_dir=data_dir,
         local_corpus_dir=data_dir / "local_corpus",
         session_store_path=str(data_dir / "sessions" / "sessions.db"),
-        index_html_path=project_root / "app" / "utils" / "index.html",
-        static_dir=project_root / "app" / "utils",
-
+        # -------- HTTP 服务监听 --------
+        server_host=getattr(args, "host", "127.0.0.1"),
+        server_port=int(getattr(args, "port", 8000)),
         # -------- 文件上传配置 --------
         allowed_exts=DEFAULT_ALLOWED_EXTS,
         max_files_per_upload=DEFAULT_MAX_FILES_PER_UPLOAD,
         max_file_size_mb=DEFAULT_MAX_FILE_SIZE_MB,
-
         # -------- CORS 配置 --------
         cors_origins=DEFAULT_CORS_ORIGINS,
-
         # -------- 生成与检索配置 --------
         generation_limits=generation_limits,
         retrieval_strategy=retrieval_strategy,
-
         # -------- 模型初始化参数 --------
         model_init_kwargs={
             # 模型类型与名称
             "generate_model_type": gen_model_type,
             "generate_model_name_or_path": gen_model_name,
             "lora_model_name_or_path": args.lora_model,
-
             # 语料配置
             "corpus_files": corpus_files,
             "save_corpus_emb_dir": str(project_root / "corpus_embs"),
-
             # 设备配置
             "device": args.device,
-
             # 量化配置
             "int4": args.int4,
             "int8": args.int8,
-
             # 分块配置
             "chunk_size": args.chunk_size,
             "chunk_overlap": args.chunk_overlap,
-
             # 重排模型
             "rerank_model_name_or_path": args.rerank_model_name,
-
             # 历史记录
             "enable_history": True,
             "history_summary_turns": args.history_max_turns,
             "history_keep_last_turns": args.history_keep_last_turns,
-
             # Ollama 配置
             "ollama_host": args.ollama_host,
             "api_base_url": getattr(args, "api_base_url", DEFAULT_API_BASE_URL),
@@ -368,17 +414,13 @@ def build_runtime_config(args) -> ApiRuntimeConfig:
             "api_protocol": getattr(args, "api_protocol", DEFAULT_API_PROTOCOL),
             "api_timeout": getattr(args, "api_timeout", DEFAULT_API_TIMEOUT),
             "api_version": getattr(args, "api_version", DEFAULT_API_VERSION),
-
             # Docling 配置
             "docling_use_ocr": args.docling_use_ocr,
             "docling_table_structure": args.docling_table_structure,
-
             # 查询扩展
             "query_expansion": args.query_expansion,
-
             # Chroma 配置
             "chroma_persist_directory": args.chroma_persist_directory,
-
             # 传递给服务的配置
             "generation_limits": generation_limits,
             "retrieval_strategy": retrieval_strategy,

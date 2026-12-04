@@ -1,10 +1,12 @@
-from typing import Any, Dict, List
+from typing import Any
 
 from app.core.hierarchical_types import FusedResult, RetrievalLevel, RetrievalResult
+from app.core.rag_common import strip_formula_placeholders
 
 logger: Any
 try:
     from loguru import logger as _logger
+
     logger = _logger
 except ModuleNotFoundError:
     import logging
@@ -17,6 +19,7 @@ class ContextBuilder:
 
     用于构建检索结果的上下文，包括论文、章节和元素级别的信息
     """
+
     def __init__(
         self,
         element_collection=None,
@@ -33,10 +36,10 @@ class ContextBuilder:
 
     def build(
         self,
-        fused_results: List[FusedResult],
+        fused_results: list[FusedResult],
         query: str = "",
         include_citations: bool = True,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """构建上下文
 
         Args:
@@ -47,13 +50,13 @@ class ContextBuilder:
         Returns:
             Dict[str, Any]: 上下文信息
         """
-        context_parts: List[str] = []
-        citations: List[Dict[str, Any]] = []
+        context_parts: list[str] = []
+        citations: list[dict[str, Any]] = []
         current_length = 0
         for fused in fused_results:
             result = fused.result
             context_block = self._build_context_block(result, include_citations, query)
-            block_text = context_block["text"]
+            block_text = strip_formula_placeholders(context_block["text"])
             block_length = len(block_text)
             available_length = self.max_context_length - current_length
             if available_length <= 0:
@@ -69,7 +72,9 @@ class ContextBuilder:
             current_length += block_length
             if include_citations:
                 citations.append(context_block["citation"])
-        final_context = self._assemble_final_context(query=query, context_parts=context_parts, citations=citations)
+        final_context = self._assemble_final_context(
+            query=query, context_parts=context_parts, citations=citations
+        )
         return {
             "context": final_context,
             "citations": citations,
@@ -99,7 +104,9 @@ class ContextBuilder:
             return text[:max_length]
         return text[: max_length - len(suffix)].rstrip() + suffix
 
-    def _build_context_block(self, result: RetrievalResult, include_citations: bool, query: str) -> Dict[str, Any]:
+    def _build_context_block(
+        self, result: RetrievalResult, include_citations: bool, query: str
+    ) -> dict[str, Any]:
         """构建上下文块
 
         Args:
@@ -115,7 +122,9 @@ class ContextBuilder:
             return self._build_section_block(result, include_citations)
         return self._build_element_block(result, include_citations, query)
 
-    def _build_paper_block(self, result: RetrievalResult, include_citations: bool) -> Dict[str, Any]:
+    def _build_paper_block(
+        self, result: RetrievalResult, include_citations: bool
+    ) -> dict[str, Any]:
         """构建论文块
 
         Args:
@@ -139,16 +148,22 @@ class ContextBuilder:
         if citation_count not in (None, ""):
             info_lines.append(f"引用数: {citation_count}")
         block_text = "\n".join(info_lines) + f"\n\n【文档内容】\n{content}\n"
-        citation = {
-            "type": "paper",
-            "paper_id": result.id,
-            "title": meta.get("title", "未知"),
-            "authors": meta.get("authors", "未知"),
-            "year": meta.get("year", "未知"),
-        } if include_citations else {}
+        citation = (
+            {
+                "type": "paper",
+                "paper_id": result.id,
+                "title": meta.get("title", "未知"),
+                "authors": meta.get("authors", "未知"),
+                "year": meta.get("year", "未知"),
+            }
+            if include_citations
+            else {}
+        )
         return {"text": block_text, "citation": citation}
 
-    def _build_section_block(self, result: RetrievalResult, include_citations: bool) -> Dict[str, Any]:
+    def _build_section_block(
+        self, result: RetrievalResult, include_citations: bool
+    ) -> dict[str, Any]:
         """构建章节块
 
         Args:
@@ -162,24 +177,32 @@ class ContextBuilder:
         content = result.content
         block_text = f"""
 【章节信息】
-论文: {meta.get('title') or meta.get('paper_id', '未知')}
-章节: {meta.get('section_title', '未知')}
-页码: 第{meta.get('start_page', '?')}页
+论文: {meta.get("title") or meta.get("paper_id", "未知")}
+章节: {meta.get("section_title", "未知")}
+页码: 第{meta.get("start_page", "?")}页
 
 【章节完整内容】
 {content}
 """
-        citation = {
-            "type": "section",
-            "section_id": result.id,
-            "paper_id": meta.get("paper_id", "未知"),
-            "paper_title": meta.get("title") or meta.get("paper_title") or "未知文献",
-            "section_title": meta.get("section_title", "未知"),
-            "page": meta.get("start_page", 0),
-        } if include_citations else {}
+        citation = (
+            {
+                "type": "section",
+                "section_id": result.id,
+                "paper_id": meta.get("paper_id", "未知"),
+                "paper_title": meta.get("title") or meta.get("paper_title") or "未知文献",
+                "section_title": meta.get("section_title", "未知"),
+                "page": meta.get("start_page", 0),
+            }
+            if include_citations
+            else {}
+        )
+        if citation and meta.get("images"):
+            citation["images"] = meta.get("images")
         return {"text": block_text, "citation": citation}
 
-    def _build_element_block(self, result: RetrievalResult, include_citations: bool, query: str) -> Dict[str, Any]:
+    def _build_element_block(
+        self, result: RetrievalResult, include_citations: bool, query: str
+    ) -> dict[str, Any]:
         """构建元素块
 
         Args:
@@ -204,8 +227,8 @@ class ContextBuilder:
         block_text = f"""
 【{element_type_cn}信息】
 来源论文: {paper_title}
-所属章节: {meta.get('section_title', '未知')}
-位置: 第{meta.get('page', '?')}页
+所属章节: {meta.get("section_title", "未知")}
+位置: 第{meta.get("page", "?")}页
 类型: {element_type}
 
 【内容】
@@ -214,17 +237,23 @@ class ContextBuilder:
 【上下文】
 {extended}
 """
-        citation = {
-            "type": "element",
-            "element_id": result.id,
-            "paper_id": meta.get("paper_id", "未知"),
-            "paper_title": meta.get("title") or meta.get("paper_title") or "未知文献",
-            "section_id": meta.get("section_id", ""),
-            "section_title": meta.get("section_title", "未知"),
-            "position": meta.get("position", 0),
-            "page": meta.get("page", 0),
-            "element_type": element_type,
-        } if include_citations else {}
+        citation = (
+            {
+                "type": "element",
+                "element_id": result.id,
+                "paper_id": meta.get("paper_id", "未知"),
+                "paper_title": meta.get("title") or meta.get("paper_title") or "未知文献",
+                "section_id": meta.get("section_id", ""),
+                "section_title": meta.get("section_title", "未知"),
+                "position": meta.get("position", 0),
+                "page": meta.get("page", 0),
+                "element_type": element_type,
+            }
+            if include_citations
+            else {}
+        )
+        if citation and meta.get("images"):
+            citation["images"] = meta.get("images")
         return {"text": block_text, "citation": citation}
 
     def _get_extended_context(self, result: RetrievalResult, query: str) -> str:
@@ -262,7 +291,9 @@ class ContextBuilder:
                     if prev_text:
                         extended_parts.append(f"\u524d\u6587: {prev_text[:context_limit]}")
                     elif prev_result and prev_result.get("documents"):
-                        extended_parts.append(f"前文: {prev_result['documents'][0][:context_limit]}")
+                        extended_parts.append(
+                            f"前文: {prev_result['documents'][0][:context_limit]}"
+                        )
                 except Exception as exc:
                     logger.debug(f"加载前一个元素失败: {exc}")
             if next_id:
@@ -273,7 +304,9 @@ class ContextBuilder:
                     if next_text:
                         extended_parts.append(f"\u540e\u6587: {next_text[:context_limit]}")
                     elif next_result and next_result.get("documents"):
-                        extended_parts.append(f"后文: {next_result['documents'][0][:context_limit]}")
+                        extended_parts.append(
+                            f"后文: {next_result['documents'][0][:context_limit]}"
+                        )
                 except Exception as exc:
                     logger.debug(f"加载后一个元素失败: {exc}")
             return "\n".join(extended_parts) if extended_parts else "无"
@@ -325,7 +358,7 @@ class ContextBuilder:
         return "无"
 
     @staticmethod
-    def _assemble_final_context(query: str, context_parts: List[str], citations: List[Dict]) -> str:
+    def _assemble_final_context(query: str, context_parts: list[str], citations: list[dict]) -> str:
         """组装最终上下文
 
         Args:
@@ -343,12 +376,19 @@ class ContextBuilder:
             if not citation:
                 continue
             if citation.get("type") == "paper":
-                citation_list.append(f"[{index}] {citation.get('title', '')}, {citation.get('authors', '')}, {citation.get('year', '')}")
+                citation_list.append(
+                    f"[{index}] {citation.get('title', '')}, {citation.get('authors', '')}, {citation.get('year', '')}"
+                )
             elif citation.get("type") == "section":
-                citation_list.append(f"[{index}] {citation.get('section_title', '')} (第{citation.get('page', '?')}页)")
+                citation_list.append(
+                    f"[{index}] {citation.get('section_title', '')} (第{citation.get('page', '?')}页)"
+                )
             else:
-                citation_list.append(f"[{index}] 第{citation.get('page', '?')}页, {citation.get('section_title', '')}")
+                citation_list.append(
+                    f"[{index}] 第{citation.get('page', '?')}页, {citation.get('section_title', '')}"
+                )
         separator = "\n" + "=" * 50 + "\n"
+        citations_text = "\n".join(citation_list)
         return f"""
 用户问题: {query}
 
@@ -357,10 +397,10 @@ class ContextBuilder:
 {separator.join(context_parts)}
 
 参考文献:
-{"\n".join(citation_list)}
+{citations_text}
 """
 
-    def _build_structured_context(self, fused_results: List[FusedResult]) -> List[Dict[str, Any]]:
+    def _build_structured_context(self, fused_results: list[FusedResult]) -> list[dict[str, Any]]:
         """构建结构化上下文
 
         Args:
@@ -369,12 +409,16 @@ class ContextBuilder:
         Returns:
             List[Dict[str, Any]]: 结构化上下文
         """
-        paper_map: Dict[str, Dict[str, Any]] = {}
-        paper_order: List[str] = []
+        paper_map: dict[str, dict[str, Any]] = {}
+        paper_order: list[str] = []
         for fused in fused_results:
             result = fused.result
             meta = result.metadata
-            paper_id = result.id if result.level == RetrievalLevel.PAPER.value else meta.get("paper_id", "")
+            paper_id = (
+                result.id
+                if result.level == RetrievalLevel.PAPER.value
+                else meta.get("paper_id", "")
+            )
             if not paper_id:
                 continue
             if paper_id not in paper_map:
@@ -404,21 +448,29 @@ class ContextBuilder:
             if result.level == RetrievalLevel.PAPER.value:
                 continue
             if result.level == RetrievalLevel.SECTION.value:
-                paper_entry["sections"].append({
-                    "id": result.id,
-                    "title": meta.get("section_title", ""),
-                    "score": fused.fused_score,
-                })
+                paper_entry["sections"].append(
+                    {
+                        "id": result.id,
+                        "title": meta.get("section_title", ""),
+                        "score": fused.fused_score,
+                    }
+                )
                 continue
             if result.level == RetrievalLevel.ELEMENT.value:
-                paper_entry["elements"].append({
-                    "id": result.id,
-                    "type": meta.get("element_type", ""),
-                    "page": meta.get("page", ""),
-                    "score": fused.fused_score,
-                })
+                paper_entry["elements"].append(
+                    {
+                        "id": result.id,
+                        "type": meta.get("element_type", ""),
+                        "page": meta.get("page", ""),
+                        "score": fused.fused_score,
+                    }
+                )
         context = [paper_map[paper_id] for paper_id in paper_order]
         for item in context:
-            item["sections"] = sorted(item["sections"], key=lambda section: section.get("score", 0), reverse=True)[:5]
-            item["elements"] = sorted(item["elements"], key=lambda element: element.get("score", 0), reverse=True)[:10]
+            item["sections"] = sorted(
+                item["sections"], key=lambda section: section.get("score", 0), reverse=True
+            )[:5]
+            item["elements"] = sorted(
+                item["elements"], key=lambda element: element.get("score", 0), reverse=True
+            )[:10]
         return context

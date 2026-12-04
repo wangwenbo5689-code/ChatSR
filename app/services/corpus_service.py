@@ -3,8 +3,8 @@ import os
 import shutil
 import tempfile
 import uuid
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Iterable, List, Sequence, Tuple
 
 from fastapi import HTTPException, UploadFile
 from loguru import logger
@@ -38,7 +38,7 @@ class CorpusService:
         return hasher.hexdigest()
 
     @staticmethod
-    def _write_upload_to_temp(upload_file: UploadFile, temp_path: str) -> Tuple[bytes, int]:
+    def _write_upload_to_temp(upload_file: UploadFile, temp_path: str) -> tuple[bytes, int]:
         try:
             upload_file.file.seek(0)
         except Exception:
@@ -59,9 +59,13 @@ class CorpusService:
 
     @staticmethod
     def _is_safe_filename(filename: str) -> bool:
-        return bool(filename) and ".." not in filename and "/" not in filename and "\\" not in filename
+        return (
+            bool(filename) and ".." not in filename and "/" not in filename and "\\" not in filename
+        )
 
-    def _validate_upload(self, filename: str, ext: str, first_bytes: bytes, total_size: int) -> str | None:
+    def _validate_upload(
+        self, filename: str, ext: str, first_bytes: bytes, total_size: int
+    ) -> str | None:
         if not self._is_safe_filename(filename):
             return "type"
         if ext not in self.allowed_exts:
@@ -120,7 +124,7 @@ class CorpusService:
                 model.add_corpus(ingest_paths, persist_files=True)
         except Exception as exc:
             logger.exception(exc)
-            raise HTTPException(status_code=500, detail="处理文件时发生错误")
+            raise HTTPException(status_code=500, detail="处理文件时发生错误") from exc
 
     def _build_ingest_result(
         self,
@@ -154,7 +158,7 @@ class CorpusService:
                 logger.warning(f"skip hashing existing file {file_path}: {exc}")
         return existing_hash_to_path
 
-    def list_local_corpus_files(self) -> List[str]:
+    def list_local_corpus_files(self) -> list[str]:
         if not self.local_corpus_dir.is_dir():
             return []
         return sorted(
@@ -164,7 +168,7 @@ class CorpusService:
             and Path(name).suffix.lower() in self.allowed_exts
         )
 
-    def list_local_corpus_items(self) -> List[dict]:
+    def list_local_corpus_items(self) -> list[dict]:
         items = []
         for file_path in self.list_local_corpus_files():
             path_obj = Path(file_path)
@@ -180,6 +184,7 @@ class CorpusService:
                 )
             except OSError as exc:
                 logger.warning(f"skip local corpus file metadata {file_path}: {exc}")
+
         def sort_key(item: dict) -> int:
             value = item.get("updated_at")
             return value if isinstance(value, int) else 0

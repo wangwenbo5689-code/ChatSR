@@ -1,14 +1,17 @@
+from app.api.routes.agent_routes import router as agent_router
 from app.api.routes.chat_routes import router as chat_router
 from app.api.routes.corpus_routes import router as corpus_router
 from app.api.routes.embedding_routes import router as embedding_router
+from app.api.routes.kb_routes import router as kb_router
 from app.api.routes.session_routes import router as session_router
 from app.api.routes.system_routes import router as system_router
 
-
 __all__ = [
+    "agent_router",
     "chat_router",
     "corpus_router",
     "embedding_router",
+    "kb_router",
     "session_router",
     "system_router",
 ]

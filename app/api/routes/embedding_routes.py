@@ -3,7 +3,6 @@ from fastapi import APIRouter, Request
 from app.api.app_context import get_app_context
 from app.api.route_utils import run_action
 
-
 router = APIRouter()
 
 

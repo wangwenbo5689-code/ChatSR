@@ -1,18 +1,22 @@
-# -*- coding: utf-8 -*-
 """
-RAG 主类
+RAG 主类（LangChain 重构版）
+
+生成模型统一通过 llm_factory.create_llm() 创建 LangChain BaseChatModel，
+LCEL 链通过 Chains 类集中管理，检索/历史/服务层均委托给对应 service。
 """
 
 import os
-from typing import Union, List, Dict, Any, Optional
+from typing import Any
 
-import torch
 from loguru import logger
 
 from app.core.docling_extractor import create_docling_extractor
 from app.core.hierarchical_retriever import HierarchicalChromaRetriever
+from app.core.rag_common import (
+    _merge_generation_limits,
+    _merge_retrieval_strategy,
+)
 from app.core.rag_defaults import (
-    API_GENERATE_MODEL_TYPES,
     API_KEY_ENV_NAMES,
     DEFAULT_API_BASE_URL,
     DEFAULT_API_MODEL_NAME,
@@ -29,14 +33,8 @@ from app.core.rag_defaults import (
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_OLLAMA_HOST,
     DEFAULT_RERANK_MODEL_NAME,
-    DEFAULT_SUMMARY_MAX_NEW_TOKENS,
     DEFAULT_TEMPERATURE,
     EMBEDDING_MODEL_NAME,
-    EMBEDDING_MODEL_DIRNAME,
-)
-from app.core.rag_common import (
-    ACADEMIC_TOKENIZER_MODEL_NAME, ACADEMIC_TOKENIZER_LOCAL_DIRNAME,
-    _merge_generation_limits, _merge_retrieval_strategy, add_source_numbers, make_chunk_item,
 )
 from app.core.rag_generation_model import init_generation_model, resolve_default_device
 from app.core.rag_history_manager import RagHistoryManager
@@ -49,36 +47,37 @@ from app.services.rag_ingestion_service import RagIngestionService
 from app.services.rag_persistence_service import RagPersistenceService
 from app.services.rag_retrieval_service import RagRetrievalService
 
+
 class Rag:
     def __init__(
-            self,
-            generate_model_type: str = DEFAULT_GENERATE_MODEL_TYPE,
-            generate_model_name_or_path: str = DEFAULT_GENERATE_MODEL_NAME,
-            lora_model_name_or_path: Optional[str] = None,
-            corpus_files: Optional[Union[str, List[str]]] = None,
-            save_corpus_emb_dir: str = "./corpus_embs/",
-            device: Optional[str] = None,
-            int8: bool = False,
-            int4: bool = False,
-            chunk_size: int = DEFAULT_CHUNK_SIZE,
-            chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
-            rerank_model_name_or_path: Optional[str] = None,
-            enable_history: bool = True,
-            ollama_host: Optional[str] = DEFAULT_OLLAMA_HOST,
-            history_summary: str = "",
-            history_summary_turns: int = DEFAULT_HISTORY_SUMMARY_TURNS,
-            history_keep_last_turns: int = DEFAULT_HISTORY_KEEP_TURNS,
-            docling_use_ocr: bool = True,
-            docling_table_structure: bool = True,
-            query_expansion: bool = True,
-            chroma_persist_directory: str = "./corpus_embs/chroma",
-            generation_limits: Optional[Dict[str, Any]] = None,
-            retrieval_strategy: Optional[Dict[str, Any]] = None,
-            api_base_url: Optional[str] = None,
-            api_key: Optional[str] = None,
-            api_protocol: Optional[str] = None,
-            api_timeout: int = DEFAULT_API_TIMEOUT,
-            api_version: Optional[str] = None,
+        self,
+        generate_model_type: str = DEFAULT_GENERATE_MODEL_TYPE,
+        generate_model_name_or_path: str = DEFAULT_GENERATE_MODEL_NAME,
+        lora_model_name_or_path: str | None = None,
+        corpus_files: str | list[str] | None = None,
+        save_corpus_emb_dir: str = "./corpus_embs/",
+        device: str | None = None,
+        int8: bool = False,
+        int4: bool = False,
+        chunk_size: int = DEFAULT_CHUNK_SIZE,
+        chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+        rerank_model_name_or_path: str | None = None,
+        enable_history: bool = True,
+        ollama_host: str | None = DEFAULT_OLLAMA_HOST,
+        history_summary: str = "",
+        history_summary_turns: int = DEFAULT_HISTORY_SUMMARY_TURNS,
+        history_keep_last_turns: int = DEFAULT_HISTORY_KEEP_TURNS,
+        docling_use_ocr: bool = True,
+        docling_table_structure: bool = True,
+        query_expansion: bool = True,
+        chroma_persist_directory: str = "./corpus_embs/chroma",
+        generation_limits: dict[str, Any] | None = None,
+        retrieval_strategy: dict[str, Any] | None = None,
+        api_base_url: str | None = None,
+        api_key: str | None = None,
+        api_protocol: str | None = None,
+        api_timeout: int = DEFAULT_API_TIMEOUT,
+        api_version: str | None = None,
     ):
         """初始化 RAG 模型
 
@@ -104,7 +103,7 @@ class Rag:
         """
 
         self.device: Any = device or resolve_default_device()
-        self.chunk_metadata: Dict[str, Dict[str, Any]] = {}
+        self.chunk_metadata: dict[str, dict[str, Any]] = {}
         self.logger = logger
         self.prompt_template = PROMPT_TEMPLATE
         self.save_corpus_emb_dir = save_corpus_emb_dir
@@ -112,20 +111,34 @@ class Rag:
         self.chroma_persist_directory = chroma_persist_directory
         self.use_docling = True
         self.docling_academic_chunker: Any = None
+        self._docling_use_ocr = docling_use_ocr
+        self._docling_table_structure = docling_table_structure
+        self._docling_extractor: Any = None
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
 
-        self._init_docling(docling_use_ocr, docling_table_structure)
         self._init_retriever(rerank_model_name_or_path)
         self._init_generator(
-            generate_model_type, generate_model_name_or_path,
-            lora_model_name_or_path, ollama_host, int8, int4,
-            api_base_url, api_key, api_protocol, api_timeout, api_version,
+            generate_model_type,
+            generate_model_name_or_path,
+            lora_model_name_or_path,
+            ollama_host,
+            int8,
+            int4,
+            api_base_url,
+            api_key,
+            api_protocol,
+            api_timeout,
+            api_version,
         )
         self._init_config(
-            enable_history, history_summary,
-            history_summary_turns, history_keep_last_turns,
-            query_expansion, generation_limits, retrieval_strategy,
+            enable_history,
+            history_summary,
+            history_summary_turns,
+            history_keep_last_turns,
+            query_expansion,
+            generation_limits,
+            retrieval_strategy,
         )
         self._init_services()
 
@@ -134,16 +147,31 @@ class Rag:
         if corpus_files:
             self.add_corpus(corpus_files)
 
+    @property
+    def docling_extractor(self):
+        """首次导入/解析文档时才初始化 Docling，避免纯问答启动白等。"""
+        if getattr(self, "_docling_extractor", None) is None:
+            self._docling_extractor = self._init_docling(
+                getattr(self, "_docling_use_ocr", True),
+                getattr(self, "_docling_table_structure", True),
+            )
+        return self._docling_extractor
+
+    @docling_extractor.setter
+    def docling_extractor(self, value):
+        self._docling_extractor = value
+
     def _init_docling(self, docling_use_ocr: bool, docling_table_structure: bool):
-        self.docling_extractor = create_docling_extractor(
+        extractor = create_docling_extractor(
             use_ocr=docling_use_ocr,
             ocr_language=None,
             enable_table_structure=docling_table_structure,
             table_structure_mode="accurate",
         )
-        if not self.docling_extractor:
+        if not extractor:
             raise RuntimeError("Docling is required but not available.")
         logger.info("Docling document extractor enabled")
+        return extractor
 
     def _init_retriever(self, rerank_model_name_or_path):
         self.hierarchical_retriever = HierarchicalChromaRetriever(
@@ -153,20 +181,6 @@ class Rag:
             rerank_model_name_or_path=rerank_model_name_or_path or DEFAULT_RERANK_MODEL_NAME,
         )
         logger.info(f"Using hierarchical Chroma backend: {self.chroma_persist_directory}")
-
-    @staticmethod
-    def _resolve_api_key(explicit_key: Optional[str]) -> str:
-        if explicit_key:
-            return explicit_key
-        for env_name in API_KEY_ENV_NAMES:
-            value = os.getenv(env_name)
-            if value:
-                return value
-        return ""
-
-    @staticmethod
-    def _is_api_model_type(gen_model_type: str) -> bool:
-        return (gen_model_type or "").strip().lower() in API_GENERATE_MODEL_TYPES
 
     def _init_generator(
         self,
@@ -182,24 +196,53 @@ class Rag:
         api_timeout,
         api_version,
     ):
+        """初始化生成器（LangChain 版）。
+
+        使用 llm_factory.create_llm() 统一创建 LangChain BaseChatModel，
+        替代原有的三路分支 (ollama / api / local) 手动初始化逻辑。
+        本地 HF 模型仍需先加载 model+tokenizer，然后传给工厂函数。
+        """
+        from app.core.llm_factory import (
+            _is_api_model_type as is_api_model_type,
+        )
+        from app.core.llm_factory import (
+            _resolve_api_key as resolve_api_key,
+        )
+        from app.core.llm_factory import (
+            create_llm,
+        )
+
         normalized_type = (gen_model_type or DEFAULT_GENERATE_MODEL_TYPE).strip().lower()
         self.use_ollama = normalized_type == "ollama"
-        self.use_api = self._is_api_model_type(normalized_type)
+        self.use_api = is_api_model_type(normalized_type)
         self.generate_model_type = normalized_type
-        self.ollama_host: Optional[str] = None
-        self.ollama_model: Optional[str] = None
-        self.api_base_url: Optional[str] = None
+
+        # 保留 legacy 属性供 __str__ 及后向兼容
+        self.ollama_host: str | None = None
+        self.ollama_model: str | None = None
+        self.api_base_url: str | None = None
         self.api_key: str = ""
-        self.api_model: Optional[str] = None
+        self.api_model: str | None = None
         self.api_protocol: str = DEFAULT_API_PROTOCOL
         self.api_timeout: int = DEFAULT_API_TIMEOUT
         self.api_version: str = DEFAULT_API_VERSION
         self.gen_model: Any = None
         self.tokenizer: Any = None
+        self.llm = None
+        self.chains = None
+
+        # 工厂参数
+        factory_ollama_host = None
+        factory_api_base_url = None
+        factory_api_key = None
+        factory_api_protocol = None
+        factory_api_timeout = api_timeout or DEFAULT_API_TIMEOUT
+        factory_api_version = None
 
         if self.use_ollama:
             self.ollama_host = ollama_host or os.getenv("OLLAMA_HOST", DEFAULT_OLLAMA_HOST)
             self.ollama_model = gen_model_name_or_path
+            factory_ollama_host = self.ollama_host
             logger.info(f"Using Ollama model: {self.ollama_model} at {self.ollama_host}")
         elif self.use_api:
             configured_model = str(gen_model_name_or_path or "").strip()
@@ -210,7 +253,11 @@ class Rag:
                     or DEFAULT_API_MODEL_NAME
                 )
             self.api_model = configured_model
-            self.api_protocol = (api_protocol or os.getenv("CHATSR_LLM_API_PROTOCOL") or DEFAULT_API_PROTOCOL).strip().lower()
+            self.api_protocol = (
+                (api_protocol or os.getenv("CHATSR_LLM_API_PROTOCOL") or DEFAULT_API_PROTOCOL)
+                .strip()
+                .lower()
+            )
             self.api_base_url = (
                 api_base_url
                 or os.getenv("CHATSR_LLM_API_BASE_URL")
@@ -218,29 +265,68 @@ class Rag:
                 or os.getenv("OPENAI_BASE_URL")
                 or DEFAULT_API_BASE_URL
             )
-            self.api_key = self._resolve_api_key(api_key)
+            self.api_key = resolve_api_key(api_key)
             self.api_timeout = int(api_timeout or DEFAULT_API_TIMEOUT)
-            self.api_version = api_version or os.getenv("CHATSR_LLM_API_VERSION") or DEFAULT_API_VERSION
+            self.api_version = (
+                api_version or os.getenv("CHATSR_LLM_API_VERSION") or DEFAULT_API_VERSION
+            )
             if not self.api_key:
                 names = ", ".join(API_KEY_ENV_NAMES)
-                raise ValueError(f"API generation selected but no API key was provided. Set one of: {names}")
+                raise ValueError(
+                    f"API generation selected but no API key was provided. Set one of: {names}"
+                )
             logger.info(
                 f"Using API model: {self.api_model} via {self.api_protocol} endpoint {self.api_base_url}"
             )
+            factory_api_base_url = self.api_base_url
+            factory_api_key = self.api_key
+            factory_api_protocol = self.api_protocol
+            factory_api_timeout = self.api_timeout
+            factory_api_version = self.api_version
         else:
+            # 本地 HF 模型：先加载 model + tokenizer
             self.gen_model, self.tokenizer = self._init_gen_model(
-                normalized_type, gen_model_name_or_path,
-                peft_name=lora_name, int8=int8, int4=int4,
+                normalized_type,
+                gen_model_name_or_path,
+                peft_name=lora_name,
+                int8=int8,
+                int4=int4,
             )
 
+        # 统一创建 LangChain BaseChatModel
+        self.llm = create_llm(
+            gen_model_type=normalized_type,
+            gen_model_name_or_path=gen_model_name_or_path,
+            ollama_host=factory_ollama_host,
+            api_base_url=factory_api_base_url,
+            api_key=factory_api_key,
+            api_protocol=factory_api_protocol,
+            api_timeout=factory_api_timeout,
+            api_version=factory_api_version,
+            device=self.device,
+            gen_model=self.gen_model,
+            tokenizer=self.tokenizer,
+            max_new_tokens=DEFAULT_MAX_NEW_TOKENS,
+            temperature=DEFAULT_TEMPERATURE,
+            context_len=DEFAULT_CONTEXT_LEN,
+        )
+
     def _init_services(self):
+        """初始化所有服务（LangChain 版）。
+
+        先创建 Chains(self.llm) 集中管理 LCEL 链，然后传递给
+        RagQueryExpander 和 RagHistoryManager。
+        """
+        from app.core.chains import Chains
+
+        self.chains = Chains(self.llm)
         self.history_manager = RagHistoryManager(
             self.stream_generate_answer,
             summary_turns=self.history_summary_turns,
             keep_turns=self.history_keep_last_turns,
         )
         self.query_expander = RagQueryExpander(
-            self._generate_summary,
+            self.chains,
             history_summary_turns=self.history_summary_turns,
             history_keep_turns=self.history_keep_last_turns,
         )
@@ -261,11 +347,19 @@ class Rag:
         generation_limits,
         retrieval_strategy,
     ):
-        self.history: List[List[str]] = []
+        self.history: list[list[str]] = []
         self.enable_history = enable_history
         self.history_summary = history_summary or ""
-        resolved_summary_turns = DEFAULT_HISTORY_SUMMARY_TURNS if history_summary_turns is None else history_summary_turns
-        resolved_keep_turns = DEFAULT_HISTORY_KEEP_TURNS if history_keep_last_turns is None else history_keep_last_turns
+        resolved_summary_turns = (
+            DEFAULT_HISTORY_SUMMARY_TURNS
+            if history_summary_turns is None
+            else history_summary_turns
+        )
+        resolved_keep_turns = (
+            DEFAULT_HISTORY_KEEP_TURNS
+            if history_keep_last_turns is None
+            else history_keep_last_turns
+        )
         self.history_summary_turns = max(int(resolved_summary_turns), 0)
         self.history_keep_last_turns = max(int(resolved_keep_turns), 0)
         self.query_expansion = query_expansion
@@ -278,22 +372,22 @@ class Rag:
         Returns:
             str: 字符串表示
         """
+        llm_desc = self.llm.__class__.__name__ if self.llm else "N/A"
         if self.use_ollama:
-            return f"Hierarchical retriever: {self.hierarchical_retriever}, Generate model: Ollama({self.ollama_model})"
+            return f"Hierarchical retriever: {self.hierarchical_retriever}, Generate model: {llm_desc}(Ollama:{self.ollama_model})"
         if self.use_api:
-            return f"Hierarchical retriever: {self.hierarchical_retriever}, Generate model: API({self.api_model})"
-        return f"Hierarchical retriever: {self.hierarchical_retriever}, Generate model: {self.gen_model}"
-
+            return f"Hierarchical retriever: {self.hierarchical_retriever}, Generate model: {llm_desc}(API:{self.api_model})"
+        return f"Hierarchical retriever: {self.hierarchical_retriever}, Generate model: {llm_desc}({self.gen_model})"
 
     def _init_gen_model(
-            self,
-            gen_model_type: str,
-            gen_model_name_or_path: str,
-            peft_name: Optional[str] = None,
-            int8: bool = False,
-            int4: bool = False,
+        self,
+        gen_model_type: str,
+        gen_model_name_or_path: str,
+        peft_name: str | None = None,
+        int8: bool = False,
+        int4: bool = False,
     ):
-        """初始化生成模型
+        """初始化生成模型（本地 HF 模型专用）
 
         Args:
             gen_model_type: 模型类型
@@ -314,48 +408,31 @@ class Rag:
             int4=int4,
         )
 
-
     def _get_chat_input(self, history=None, history_summary=None):
-        """获取聊天输入
+        """获取聊天输入，返回 LangChain BaseMessage 列表。
+
+        所有模型类型 (Ollama / API / 本地 HF) 统一返回 List[BaseMessage]，
+        LangChain ChatModel 内部负责将消息转换为对应后端所需的格式。
+        LocalHFChatModel._convert_messages_to_ids 会调用 tokenizer.apply_chat_template。
 
         Args:
-            history: 历史记录
+            history: 历史记录 (List[List[str]] 格式)
             history_summary: 历史摘要
 
         Returns:
-            聊天输入
+            List[BaseMessage]: LangChain 消息列表
         """
-        messages = []
-        if history_summary:
-            messages.append({
-                'role': 'system',
-                'content': f"以下是当前会话的压缩记忆，请在回答时遵循：\n{history_summary}"
-            })
-        for conv in (history or []):
-            if conv and conv[0]:
-                messages.append({'role': 'user', 'content': conv[0]})
-            if conv and conv[1]:
-                messages.append({'role': 'assistant', 'content': conv[1]})
-
-        # 如果使用 Ollama，直接返回消息
-        if self.use_ollama or self.use_api:
-            return messages
-
-        input_ids = self.tokenizer.apply_chat_template(
-            conversation=messages,
-            tokenize=True,
-            add_generation_prompt=True,
-            return_tensors='pt'
+        return RagHistoryManager.history_pairs_to_messages(
+            history or [],
+            history_summary or "",
         )
-        return input_ids.to(self.gen_model.device)
-
 
     def _expand_query(
-            self,
-            query: str,
-            history: Optional[List[List[str]]] = None,
-            history_summary: Optional[str] = None,
-    ) -> List[str]:
+        self,
+        query: str,
+        history: list[list[str]] | None = None,
+        history_summary: str | None = None,
+    ) -> list[str]:
         """扩展查询
 
         Args:
@@ -371,30 +448,6 @@ class Rag:
             history_summary=self.history_summary if history_summary is None else history_summary,
             use_history=self.enable_history,
         )
-
-
-    def _generate_summary(
-            self,
-            prompt: str,
-            max_new_tokens: int = DEFAULT_SUMMARY_MAX_NEW_TOKENS,
-            temperature: float = DEFAULT_TEMPERATURE,
-    ) -> str:
-        """生成摘要
-
-        Args:
-            prompt: 提示文本
-            max_new_tokens: 最大新令牌数
-            temperature: 温度
-
-        Returns:
-            str: 生成的摘要
-        """
-        return self.history_manager.generate_summary(
-            prompt=prompt,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-        )
-
 
     def compress_history_if_needed(self, history, history_summary):
         """如果需要，压缩历史记录
@@ -412,18 +465,19 @@ class Rag:
             enable_history=self.enable_history,
         )
 
-
-    @torch.inference_mode()
     def stream_generate_answer(
-            self,
-            max_new_tokens=DEFAULT_MAX_NEW_TOKENS,
-            temperature=DEFAULT_TEMPERATURE,
-            repetition_penalty=1.0,
-            context_len=DEFAULT_CONTEXT_LEN,
-            history=None,
-            history_summary=None,
+        self,
+        max_new_tokens=DEFAULT_MAX_NEW_TOKENS,
+        temperature=DEFAULT_TEMPERATURE,
+        repetition_penalty=1.0,
+        context_len=DEFAULT_CONTEXT_LEN,
+        history=None,
+        history_summary=None,
     ):
         """流式生成回答
+
+        使用 LangChain BaseChatModel.stream() 统一流式生成。
+        LocalHFChatModel 内部已使用 @torch.inference_mode()。
 
         Args:
             max_new_tokens: 最大新令牌数
@@ -445,8 +499,7 @@ class Rag:
             history_summary=history_summary,
         )
 
-
-    def add_corpus(self, files: Union[str, List[str]], persist_files: bool = True):
+    def add_corpus(self, files: str | list[str], persist_files: bool = True):
         """添加语料
 
         Args:
@@ -456,7 +509,6 @@ class Rag:
         if not hasattr(self, "_ingestion_service"):
             self._ingestion_service = RagIngestionService(self)
         self._ingestion_service.add_corpus(files, persist_files=persist_files)
-
 
     def resolve_embedding_dir(self, corpus_files=None):
         """解析嵌入目录
@@ -470,18 +522,22 @@ class Rag:
         # Only the active Chroma directory is supported; legacy corpus-hash snapshots are ignored.
         return self.chroma_persist_directory
 
-
     def predict_stream(
-            self,
-            query: str,
-            max_length: int = DEFAULT_MAX_NEW_TOKENS,
-            context_len: int = DEFAULT_CONTEXT_LEN,
-            temperature: float = DEFAULT_TEMPERATURE,
-            history=None,
-            history_summary=None,
-            selected_doc_paths=None,
-            trace_ctx=None,
-            intent=None,
+        self,
+        query: str,
+        max_length: int = DEFAULT_MAX_NEW_TOKENS,
+        context_len: int = DEFAULT_CONTEXT_LEN,
+        temperature: float = DEFAULT_TEMPERATURE,
+        history=None,
+        history_summary=None,
+        selected_doc_paths=None,
+        trace_ctx=None,
+        intent=None,
+        sub_queries=None,
+        scope_doc_hashes=None,
+        memory_block="",
+        attachment_context=None,
+        direct_answer=False,
     ):
         """流式预测
 
@@ -507,8 +563,12 @@ class Rag:
             selected_doc_paths=selected_doc_paths,
             trace_ctx=trace_ctx,
             intent=intent,
+            sub_queries=sub_queries,
+            scope_doc_hashes=scope_doc_hashes,
+            memory_block=memory_block,
+            attachment_context=attachment_context,
+            direct_answer=direct_answer,
         )
-
 
     def save_corpus_emb(self):
         """保存语料嵌入
@@ -519,7 +579,6 @@ class Rag:
         if not hasattr(self, "_persistence_service"):
             self._persistence_service = RagPersistenceService(self)
         return self._persistence_service.save_corpus_emb()
-
 
     def load_corpus_emb(self, emb_dir: str):
         """加载语料嵌入

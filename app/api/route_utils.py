@@ -45,13 +45,13 @@ def run_action(
         return action()
     except HTTPException:
         raise
-    except KeyError:
+    except KeyError as exc:
         if key_error_detail is not None:
-            raise HTTPException(status_code=404, detail=key_error_detail)
+            raise HTTPException(status_code=404, detail=key_error_detail) from exc
         raise
     except Exception as exc:
         logger.exception(exc)
-        raise HTTPException(status_code=status_code, detail=error_detail)
+        raise HTTPException(status_code=status_code, detail=error_detail) from exc
 
 
 def clamp_generation_params(
@@ -73,9 +73,15 @@ def clamp_generation_params(
     context_len = int(context_len or defaults["context_len_default"])
     temperature = float(temperature if temperature is not None else defaults["temperature_default"])
 
-    max_length = max(int(defaults["max_length_min"]), min(max_length, int(defaults["max_length_max"])))
-    context_len = max(int(defaults["context_len_min"]), min(context_len, int(defaults["context_len_max"])))
-    temperature = max(float(defaults["temperature_min"]), min(temperature, float(defaults["temperature_max"])))
+    max_length = max(
+        int(defaults["max_length_min"]), min(max_length, int(defaults["max_length_max"]))
+    )
+    context_len = max(
+        int(defaults["context_len_min"]), min(context_len, int(defaults["context_len_max"]))
+    )
+    temperature = max(
+        float(defaults["temperature_min"]), min(temperature, float(defaults["temperature_max"]))
+    )
     return max_length, context_len, temperature
 
 
@@ -96,11 +102,25 @@ def parse_selected_doc_paths(doc_paths_json, corpus_service):
         return []
 
     local_files = set(corpus_service.list_local_corpus_files())
-    return [
-        path
-        for path in selected
-        if isinstance(path, str) and path in local_files
-    ]
+    return [path for path in selected if isinstance(path, str) and path in local_files]
+
+
+def parse_scope_tags(tags_json) -> list[str]:
+    """解析检索范围标签（JSON 数组或逗号分隔文本）。"""
+    import json
+
+    raw = (tags_json or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return []
+        if not isinstance(parsed, list):
+            return []
+        return [str(item).strip() for item in parsed if str(item).strip()]
+    return [part.strip() for part in raw.replace("，", ",").split(",") if part.strip()]
 
 
 class ChatStreamForm(BaseModel):
@@ -112,3 +132,11 @@ class ChatStreamForm(BaseModel):
     context_len: int | None = Field(None, ge=1, description="上下文长度")
     temperature: float | None = Field(None, ge=0, description="温度参数")
     selected_doc_paths_json: str = Field("[]", description="选中文档路径 JSON")
+    scope_tags_json: str = Field("[]", description="检索范围标签（JSON 数组）")
+    scope_year_from: int | None = Field(None, ge=0, description="检索范围起始年份")
+    scope_year_to: int | None = Field(None, ge=0, description="检索范围结束年份")
+    scope_favorite_only: bool = Field(False, description="仅检索已收藏文献")
+    attachment_id: str | None = Field(None, description="对话附件 ID；提供时绕过知识库检索")
+    kb_retrieval_enabled: bool = Field(
+        True, description="是否开启知识库检索；关闭时只用模型与会话记忆回答"
+    )
