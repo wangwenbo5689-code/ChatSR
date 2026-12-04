@@ -719,7 +719,7 @@ class RagRegressionTests(unittest.TestCase):
 class HierarchicalRetrieverPersistenceTests(unittest.TestCase):
     @patch("app.core.hierarchical_ranking.ResultReranker._load_model", return_value=None)
     @patch(
-        "app.core.hierarchical_retriever.ProjectEmbeddingFunction",
+        "app.core.hybrid_retriever.ProjectEmbeddingFunction",
         return_value=DummyEmbeddingFunction(),
     )
     def test_save_corpus_embeddings_preserves_hierarchical_collections(
