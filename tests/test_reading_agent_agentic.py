@@ -1,0 +1,415 @@
+"""工具循环精读 Agent 的协议、引文校验与预算行为测试。"""
+
+import json
+import unittest
+
+from app.services.reading_agent import DocumentReader
+from app.services.reading_agent_agentic import AgenticReadingAgent, _ReadingSession
+from tests._agent_fixtures import DOC_A, DOC_D, FakeRetriever, build_numbered_document
+
+
+class ScriptedLLM:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = 0
+
+    def invoke(self, messages):
+        self.calls += 1
+        if not self.responses:
+            return _Response("{}")
+        return _Response(self.responses.pop(0))
+
+
+class _Response:
+    def __init__(self, content):
+        self.content = content
+
+
+def _json(payload):
+    return json.dumps(payload, ensure_ascii=False)
+
+
+SUMMARY_PAYLOAD = _json(
+    {
+        "contributions": "提出线性时间的图编码器 [E1]。",
+        "method": "用选择性状态空间编码器加图感知门控 [E2]。",
+        "experiments": "Cora 上 84.6 准确率，优于 GCN [E3]。",
+        "limitations": "",
+    }
+)
+
+
+class AgenticReadingTests(unittest.TestCase):
+    def setUp(self):
+        self.retriever = FakeRetriever()
+
+    def test_model_decides_tools_and_quotes_are_verified(self):
+        llm = ScriptedLLM(
+            [
+                _json({"tool": "list_sections", "args": {}, "why": "先看有哪些章节"}),
+                _json(
+                    {
+                        "tool": "read_section",
+                        "args": {"section_id": "s_method"},
+                        "why": "方法模块需要读 3 Method",
+                    }
+                ),
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "method",
+                                    "claim": "用选择性状态空间编码器与图感知门控",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_method",
+                                            "text": "We use a selective state-space encoder "
+                                            "with a graph-aware gating module.",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "category": "experiments",
+                                    "claim": "Cora 上 84.6，优于 GCN",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_exp",
+                                            "text": "GraphMamba achieves 84.6 accuracy on Cora, "
+                                            "which outperforms GCN.",
+                                        }
+                                    ],
+                                },
+                            ],
+                            "missing": ["contributions", "limitations"],
+                            "review": "贡献与局限未单独取证",
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=3).run(DOC_A)
+
+        self.assertEqual(result["engine"], "agent")
+        self.assertEqual(len(result["notes"]["method"]), 1)
+        self.assertEqual(result["notes"]["method"][0]["evidence_id"], "E1")
+        self.assertEqual(
+            result["notes"]["method"][0]["claim"], "用选择性状态空间编码器与图感知门控"
+        )
+        self.assertEqual(result["evidence_count"], 2)
+        self.assertEqual(result["summary_status"], "ok")
+        tools = [step for step in result["trace"] if step["action"] == "tool"]
+        self.assertEqual([step["tool"] for step in tools], ["list_sections", "read_section"])
+        verify = next(step for step in result["trace"] if step["action"] == "verify_quotes")
+        self.assertEqual(verify["verified"], 2)
+        self.assertEqual(verify["unverified"], 0)
+        self.assertGreater(result["budget"]["sections_read"], 0)
+
+    def test_fabricated_quote_raises_so_route_can_fall_back(self):
+        llm = ScriptedLLM(
+            [
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "method",
+                                    "claim": "用了 Transformer 与 MoE",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_method",
+                                            "text": "We use a transformer with mixture-of-experts routing.",
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        with self.assertRaises(ValueError):
+            AgenticReadingAgent(self.retriever, llm, max_steps=3).run(DOC_A)
+
+    def test_quote_from_other_section_is_relocated_and_marked(self):
+        llm = ScriptedLLM(
+            [
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "experiments",
+                                    "claim": "Cora 84.6",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_method",
+                                            "text": "GraphMamba achieves 84.6 accuracy on Cora, "
+                                            "which outperforms GCN.",
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=1).run(DOC_A)
+
+        note = result["notes"]["experiments"][0]
+        self.assertEqual(note["section_id"], "s_exp")
+        verify = next(step for step in result["trace"] if step["action"] == "verify_quotes")
+        self.assertEqual(verify["corrected"], 1)
+
+    def test_repeated_tool_call_gets_cached_hint(self):
+        llm = ScriptedLLM(
+            [
+                _json({"tool": "read_section", "args": {"section_id": "s_intro"}}),
+                _json({"tool": "read_section", "args": {"section_id": "s_intro"}}),
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "contributions",
+                                    "claim": "线性图编码器",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_intro",
+                                            "text": "Our contribution is a linear-time graph encoder.",
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=3).run(DOC_A)
+
+        tools = [step for step in result["trace"] if step["action"] == "tool"]
+        self.assertTrue(tools[1]["repeated"])
+        self.assertEqual(result["notes"]["contributions"][0]["section_id"], "s_intro")
+
+    def test_table_quote_is_verified_from_element_text(self):
+        llm = ScriptedLLM(
+            [
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "experiments",
+                                    "claim": "Cora 准确率 84.6",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_exp",
+                                            "text": "Dataset | Accuracy Cora | 84.6",
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=1).run(DOC_A)
+
+        note = result["notes"]["experiments"][0]
+        self.assertEqual(note["element_type"], "table")
+        self.assertEqual(note["page_start"], 5)
+        self.assertEqual(result["evidence_count"], 1)
+
+    def test_invalid_json_counts_as_invalid_step(self):
+        llm = ScriptedLLM(
+            [
+                "我先看看章节。",
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "method",
+                                    "claim": "状态空间编码器",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_method",
+                                            "text": "We use a selective state-space encoder "
+                                            "with a graph-aware gating module.",
+                                        }
+                                    ],
+                                }
+                            ]
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=2).run(DOC_A)
+
+        invalid = [step for step in result["trace"] if step["action"] == "invalid_output"]
+        self.assertEqual(len(invalid), 1)
+        self.assertEqual(result["evidence_count"], 1)
+
+    def test_state_card_contains_section_digest_and_ref_gap(self):
+        reader = DocumentReader(self.retriever, DOC_A)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        session.question = "重点看方法"
+        session.read_section("s_method")
+        session.ref_index["eq"]["12"] = {"s_exp"}
+        session.refs_seen["eq"].add("12")
+        card = session.state_card(
+            question=session.question,
+            steps_left=4,
+            doc_meta={
+                "title": reader.title,
+                "year": reader.year,
+                "section_count": 5,
+                "chunk_count": 10,
+                "table_count": 1,
+                "image_count": 1,
+            },
+        )
+        self.assertIn("已读章节速览", card)
+        self.assertIn("selective state-space encoder", card)
+        self.assertIn("Eq.12", card)
+        self.assertIn("未读", card)
+
+    def test_final_claim_with_unread_equation_is_rejected(self):
+        reader = DocumentReader(self.retriever, DOC_A)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        session.ref_index["eq"]["12"] = {"s_method"}
+        session.ledger["s_exp"] = 200
+        payload = {
+            "notes": [
+                {
+                    "category": "experiments",
+                    "claim": "Cora 84.6，对应 Eq. (12) 的训练目标",
+                    "quotes": [
+                        {
+                            "section_id": "s_exp",
+                            "text": "GraphMamba achieves 84.6 accuracy on Cora, "
+                            "which outperforms GCN.",
+                        }
+                    ],
+                }
+            ]
+        }
+        kind, feedback = AgenticReadingAgent._final_feedback(payload, reader, session)
+        self.assertEqual(kind, "ref")
+        self.assertIn("Eq. (12)", feedback)
+        self.assertIn("尚未读", feedback)
+
+    def test_unlocatable_quote_for_requested_section_reports_quote_not_missing(self):
+        """引文提交了但定位失败时，理由必须是“引文对不上”，不能说成“没引用”。"""
+        reader = DocumentReader(FakeRetriever(build_numbered_document()), DOC_D)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        session.ledger["s_32"] = 200
+        session.question = "重点讲 3.2 的 shortcut"
+        payload = {
+            "notes": [
+                {
+                    "category": "method",
+                    "claim": "shortcut 做恒等映射",
+                    "quotes": [{"section_id": "s_32", "text": "gating is adaptive for nodes"}],
+                },
+                {
+                    "category": "experiments",
+                    "claim": "整体是深度残差网络",
+                    "quotes": [
+                        {
+                            "section_id": "s_33",
+                            "text": "We use a deep residual network architecture.",
+                        }
+                    ],
+                },
+            ]
+        }
+        kind, feedback = AgenticReadingAgent._final_feedback(payload, reader, session)
+        self.assertEqual(kind, "quote")
+        self.assertIn("定位不到", feedback)
+        self.assertIn("gating is adaptive", feedback)
+        self.assertIn("不需要重读", feedback)
+
+    def test_soft_gate_is_coverage_when_quotes_are_few(self):
+        reader = DocumentReader(self.retriever, DOC_A)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        payload = {
+            "notes": [
+                {
+                    "category": "experiments",
+                    "claim": "Cora 84.6",
+                    "quotes": [
+                        {
+                            "section_id": "s_exp",
+                            "text": "GraphMamba achieves 84.6 accuracy on Cora, "
+                            "which outperforms GCN.",
+                        }
+                    ],
+                }
+            ]
+        }
+        kind, _ = AgenticReadingAgent._final_feedback(payload, reader, session)
+        self.assertEqual(kind, "coverage")
+
+    def test_gate_kinds_classify_hard_and_soft(self):
+        reader = DocumentReader(self.retriever, DOC_A)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        kind, feedback = AgenticReadingAgent._final_feedback({"notes": "x"}, reader, session)
+        self.assertEqual(kind, "protocol")
+        self.assertIn("notes 必须是数组", feedback)
+
+    def test_short_document_uses_full_text_mode(self):
+        llm = ScriptedLLM(
+            [
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "method",
+                                    "claim": "选择性状态空间编码器与图感知门控",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_method",
+                                            "text": "We use a selective state-space encoder "
+                                            "with a graph-aware gating module.",
+                                        }
+                                    ],
+                                },
+                                {
+                                    "category": "experiments",
+                                    "claim": "Cora 84.6，优于 GCN",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s_exp",
+                                            "text": "GraphMamba achieves 84.6 accuracy on Cora, "
+                                            "which outperforms GCN.",
+                                        }
+                                    ],
+                                },
+                            ],
+                            "missing": ["contributions", "limitations"],
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=3).run(DOC_A, mode="auto")
+        self.assertEqual(result["mode"], "full")
+        self.assertEqual(result["trace"][0]["action"], "full_text")
+        self.assertEqual(result["evidence_count"], 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
