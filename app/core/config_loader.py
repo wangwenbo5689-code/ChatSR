@@ -1,0 +1,101 @@
+# ============================================================
+# 运行时配置文件加载器
+#
+# 功能：
+# - 从项目根目录的 config.ini（或 CHATSR_CONFIG 指定路径）读取参数
+# - 提供带类型转换与默认值回退的读取接口
+# - 相对路径统一相对项目根目录解析
+#
+# 加载优先级由调用方（app_config.parse_runtime_args）组织：
+#     命令行参数 > 环境变量 > config.ini > 内置默认值
+# 本模块只负责"读 config.ini"，不参与优先级裁决。
+# ============================================================
+import configparser
+import os
+from pathlib import Path
+from typing import Any
+
+# 项目根目录：app/core/config_loader.py -> 向上两级
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_CONFIG_NAME = "config.ini"
+
+# 需要相对项目根目录解析的路径类参数（ini 中的 key 名）
+_PATH_KEYS = {"chroma_persist_directory"}
+
+_TRUE_SET = {"1", "true", "yes", "on"}
+_FALSE_SET = {"0", "false", "no", "off"}
+
+
+def resolve_config_path(explicit_path: str | None = None) -> Path:
+    """确定配置文件路径：显式参数 > CHATSR_CONFIG 环境变量 > 项目根/config.ini。"""
+    if explicit_path:
+        return Path(explicit_path)
+    env_path = os.getenv("CHATSR_CONFIG")
+    if env_path:
+        return Path(env_path)
+    return PROJECT_ROOT / DEFAULT_CONFIG_NAME
+
+
+def load_config(explicit_path: str | None = None) -> dict[str, Any]:
+    """读取配置文件并扁平化为 {key: 值} 字典。
+
+    - 文件不存在时返回空字典（调用方回退到内置默认值）。
+    - 各 section 下的同名 key 不允许冲突；此处按"后读覆盖前读"合并。
+    """
+    path = resolve_config_path(explicit_path)
+    if not path.is_file():
+        return {}
+
+    parser = configparser.ConfigParser()
+    # 保留 key 原始大小写（默认会 lower()），保证与 argparse dest 一致
+    parser.optionxform = str
+    parser.read(path, encoding="utf-8")
+
+    flat: dict[str, Any] = {}
+    for section in parser.sections():
+        for key, value in parser.items(section):
+            flat[key] = value.strip()
+    return flat
+
+
+def _resolve_path(value: str) -> str:
+    """将相对路径相对项目根目录解析为绝对路径字符串。"""
+    p = Path(value)
+    if not p.is_absolute():
+        p = PROJECT_ROOT / p
+    return str(p)
+
+
+def get_str(
+    config: dict[str, Any],
+    key: str,
+    default: str | None = None,
+    *,
+    as_path: bool = False,
+) -> str | None:
+    raw = config.get(key)
+    if raw is None or raw == "":
+        return default
+    return _resolve_path(raw) if as_path or key in _PATH_KEYS else raw
+
+
+def get_int(config: dict[str, Any], key: str, default: int) -> int:
+    raw = config.get(key)
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return default
+
+
+def get_bool(config: dict[str, Any], key: str, default: bool) -> bool:
+    raw = config.get(key)
+    if raw is None or raw == "":
+        return default
+    low = str(raw).strip().lower()
+    if low in _TRUE_SET:
+        return True
+    if low in _FALSE_SET:
+        return False
+    return default
