@@ -1,0 +1,21 @@
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = [
+    ".venv",
+    "corpus_embs",
+    "data",
+    "frontend",
+    "models",
+]
+
+[tool.ruff.lint]
+# B = bugbear（异常链、zip strict 等真实缺陷）；UP = pyupgrade（typing 写法已统一到内置泛型）。
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI 的 File()/Depends() 写在参数默认值里是框架约定，不是 bug。
+"app/api/**" = ["B008"]
+
+[tool.ruff.format]
+quote-style = "double"

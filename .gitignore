@@ -117,8 +117,15 @@ models/
 evaluation/
 *.db
 
+# 本地私有配置（含 DeepSeek api_key，禁止提交）
+config.ini
+
 # Tool caches
 .ruff_cache/
+
+# 前端第三方库临时构建目录（仅需提交 app/utils/vendor 内的产物）
+.fe_build/
+node_modules/
 
 # Spyder project settings
 .spyderproject
@@ -140,3 +147,7 @@ dmypy.json
 
 
 content
+
+# IDE 本地配置与设计稿预览产物，不属于源码
+.idea/
+ui-design-runs/
