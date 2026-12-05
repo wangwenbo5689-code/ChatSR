@@ -1,0 +1,2558 @@
+{
+  "name": "v3_gate_ddpm",
+  "started_at": "2026-12-05 20:05:49",
+  "mode": "auto",
+  "aggregate": {
+    "cases": 2,
+    "errors": 0,
+    "elapsed_mean": 24.9,
+    "elapsed_median": 24.9,
+    "elapsed_max": 29.4,
+    "steps_mean": 6.5,
+    "evidence_mean": 25.5,
+    "coverage_ratio_mean": 1.0,
+    "requested_coverage_mean": 1.0,
+    "rejects_total": 0,
+    "invalid_outputs_total": 0,
+    "fallbacks": 0,
+    "complete": 2
+  },
+  "cases": [
+    {
+      "id": "ddpm_general",
+      "paper": "Denoising Diffusion Probabilistic Models",
+      "paper_type": "方法类·长论文",
+      "kind": "general",
+      "question": "按标准精读处理这篇论文",
+      "metrics": {
+        "elapsed_s": 29.4,
+        "mode": "tool",
+        "status": "complete",
+        "fallback": false,
+        "cached": false,
+        "steps": 7,
+        "max_steps": 22,
+        "sections_read": 17,
+        "chars_read": 28752,
+        "evidence": 28,
+        "coverage_ratio": 1.0,
+        "missing_notes": [],
+        "verified": 28,
+        "unverified": 0,
+        "corrected": 2,
+        "rejects": 0,
+        "reject_kinds": {},
+        "invalid_outputs": 0,
+        "requested": [],
+        "requested_covered": "0/0",
+        "requested_missing_targets": [],
+        "summary_chars": {
+          "contributions": 472,
+          "method": 599,
+          "experiments": 447,
+          "limitations": 317
+        }
+      },
+      "error": "",
+      "result": {
+        "agent": "reading",
+        "engine": "agent",
+        "mode": "tool",
+        "doc_hash": "a8c5d8c82b677e4324460abc053254b4",
+        "title": "Denoising Diffusion Probabilistic Models",
+        "year": null,
+        "focus": "",
+        "focus_category": "",
+        "outline": {
+          "doc_hash": "a8c5d8c82b677e4324460abc053254b4",
+          "title": "Denoising Diffusion Probabilistic Models",
+          "year": null,
+          "sections": [
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_0",
+              "section_title": "Denoising Diffusion Probabilistic Models",
+              "section_hierarchy": "Denoising Diffusion Probabilistic Models",
+              "section_number": "1",
+              "role": "title",
+              "page_start": 1,
+              "page_end": 1,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_hierarchy": "1 Introduction",
+              "section_number": "2",
+              "role": "introduction",
+              "page_start": 1,
+              "page_end": 2,
+              "chunk_count": 4,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_2",
+              "section_title": "2 Background",
+              "section_hierarchy": "2 Background",
+              "section_number": "3",
+              "role": "related_work",
+              "page_start": 2,
+              "page_end": 3,
+              "chunk_count": 3,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_3",
+              "section_title": "3 Diffusion models and denoising autoencoders",
+              "section_hierarchy": "3 Diffusion models and denoising autoencoders",
+              "section_number": "4",
+              "role": "method",
+              "page_start": 3,
+              "page_end": 3,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_4",
+              "section_title": "3.1 Forward process and LT",
+              "section_hierarchy": "3.1 Forward process and LT",
+              "section_number": "5",
+              "role": "method",
+              "page_start": 3,
+              "page_end": 3,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_hierarchy": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "role": "method",
+              "page_start": 3,
+              "page_end": 4,
+              "chunk_count": 5,
+              "table_count": 1,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_hierarchy": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "role": "method",
+              "page_start": 4,
+              "page_end": 4,
+              "chunk_count": 2,
+              "table_count": 0,
+              "image_count": 0,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+              "section_title": "3.4 Simplified training objective",
+              "section_hierarchy": "3.4 Simplified training objective",
+              "section_number": "8",
+              "role": "method",
+              "page_start": 4,
+              "page_end": 5,
+              "chunk_count": 5,
+              "table_count": 3,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_8",
+              "section_title": "4 Experiments",
+              "section_hierarchy": "4 Experiments",
+              "section_number": "9",
+              "role": "experiment",
+              "page_start": 5,
+              "page_end": 5,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_9",
+              "section_title": "4.1 Sample quality",
+              "section_hierarchy": "4.1 Sample quality",
+              "section_number": "10",
+              "role": "experiment",
+              "page_start": 5,
+              "page_end": 5,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_10",
+              "section_title": "Algorithm 3 Sending x0",
+              "section_hierarchy": "Algorithm 3 Sending x0",
+              "section_number": "11",
+              "role": "method",
+              "page_start": 6,
+              "page_end": 6,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_11",
+              "section_title": "Algorithm 4 Receiving",
+              "section_hierarchy": "Algorithm 4 Receiving",
+              "section_number": "12",
+              "role": "method",
+              "page_start": 6,
+              "page_end": 6,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+              "section_title": "4.2 Reverse process parameterization and training objective ablation",
+              "section_hierarchy": "4.2 Reverse process parameterization and training objective ablation",
+              "section_number": "13",
+              "role": "experiment",
+              "page_start": 6,
+              "page_end": 6,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_13",
+              "section_title": "4.3 Progressive coding",
+              "section_hierarchy": "4.3 Progressive coding",
+              "section_number": "14",
+              "role": "experiment",
+              "page_start": 6,
+              "page_end": 8,
+              "chunk_count": 6,
+              "table_count": 0,
+              "image_count": 3,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+              "section_title": "4.4 Interpolation",
+              "section_hierarchy": "4.4 Interpolation",
+              "section_number": "15",
+              "role": "experiment",
+              "page_start": 8,
+              "page_end": 8,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_15",
+              "section_title": "5 RelatedWork",
+              "section_hierarchy": "5 RelatedWork",
+              "section_number": "16",
+              "role": "related_work",
+              "page_start": 8,
+              "page_end": 8,
+              "chunk_count": 2,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_16",
+              "section_title": "6 Conclusion",
+              "section_hierarchy": "6 Conclusion",
+              "section_number": "17",
+              "role": "conclusion",
+              "page_start": 9,
+              "page_end": 9,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_17",
+              "section_title": "Broader Impact",
+              "section_hierarchy": "Broader Impact",
+              "section_number": "18",
+              "role": "limitation",
+              "page_start": 9,
+              "page_end": 9,
+              "chunk_count": 3,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_18",
+              "section_title": "Extra information",
+              "section_hierarchy": "Extra information",
+              "section_number": "19",
+              "role": "other",
+              "page_start": 13,
+              "page_end": 13,
+              "chunk_count": 5,
+              "table_count": 3,
+              "image_count": 0,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_19",
+              "section_title": "A Extended derivations",
+              "section_hierarchy": "A Extended derivations",
+              "section_number": "20",
+              "role": "other",
+              "page_start": 13,
+              "page_end": 13,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 0,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_20",
+              "section_title": "B Experimental details",
+              "section_hierarchy": "B Experimental details",
+              "section_number": "21",
+              "role": "experiment",
+              "page_start": 14,
+              "page_end": 15,
+              "chunk_count": 5,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_hierarchy": "C Discussion on related work",
+              "section_number": "22",
+              "role": "related_work",
+              "page_start": 15,
+              "page_end": 15,
+              "chunk_count": 3,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_22",
+              "section_title": "D Samples",
+              "section_hierarchy": "D Samples",
+              "section_number": "23",
+              "role": "other",
+              "page_start": 15,
+              "page_end": 18,
+              "chunk_count": 4,
+              "table_count": 0,
+              "image_count": 3,
+              "is_noise_section": false
+            }
+          ],
+          "counts": {
+            "sections": 23,
+            "tables": 7,
+            "images": 10,
+            "noise_sections": 0
+          }
+        },
+        "notes": {
+          "contributions": [
+            {
+              "category": "contributions",
+              "text": "A diffusion probabilistic model (which we will call a \"diffusion model\" for brevity) is a parameterized Markov chain trained using variational inference to produce samples matching the data after finite time.",
+              "claim": "提出扩散概率模型：用变分推断训练参数化马尔可夫链，学习逆转逐步加高斯噪声的扩散过程，从而生成匹配数据的样本。",
+              "claims": [
+                "提出扩散概率模型：用变分推断训练参数化马尔可夫链，学习逆转逐步加高斯噪声的扩散过程，从而生成匹配数据的样本。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_number": "2",
+              "page_start": 1,
+              "page_end": 2,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+              "evidence_id": "E1"
+            },
+            {
+              "category": "contributions",
+              "text": "Transitions of this chain are learned to reverse a diffusion process, which is a Markov chain that gradually adds noise to the data in the opposite direction of sampling until signal is destroyed.",
+              "claim": "提出扩散概率模型：用变分推断训练参数化马尔可夫链，学习逆转逐步加高斯噪声的扩散过程，从而生成匹配数据的样本。",
+              "claims": [
+                "提出扩散概率模型：用变分推断训练参数化马尔可夫链，学习逆转逐步加高斯噪声的扩散过程，从而生成匹配数据的样本。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_number": "2",
+              "page_start": 1,
+              "page_end": 2,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+              "evidence_id": "E2"
+            },
+            {
+              "category": "contributions",
+              "text": "Diffusion models are straightforward to define and efficient to train, but to the best of our knowledge, there has been no demonstration that they are capable of generating high quality samples.",
+              "claim": "首次证明扩散模型能生成高质量样本，有时优于其他生成模型的已发表结果；此前尚无此类高质量样本的演示。",
+              "claims": [
+                "首次证明扩散模型能生成高质量样本，有时优于其他生成模型的已发表结果；此前尚无此类高质量样本的演示。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_number": "2",
+              "page_start": 1,
+              "page_end": 2,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+              "evidence_id": "E3"
+            },
+            {
+              "category": "contributions",
+              "text": "We show that diffusion models actually are capable of generating high quality samples, sometimes better than the published results on other types of generative mo",
+              "claim": "首次证明扩散模型能生成高质量样本，有时优于其他生成模型的已发表结果；此前尚无此类高质量样本的演示。",
+              "claims": [
+                "首次证明扩散模型能生成高质量样本，有时优于其他生成模型的已发表结果；此前尚无此类高质量样本的演示。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_number": "2",
+              "page_start": 1,
+              "page_end": 2,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+              "evidence_id": "E4"
+            },
+            {
+              "category": "contributions",
+              "text": "Diffusion models scale down the data with each forward process step (by a √1 - βt factor) so that variance does not grow when adding noise, thus providing consistently scaled inputs to the neural net reverse process.",
+              "claim": "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。",
+              "claims": [
+                "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E5"
+            },
+            {
+              "category": "contributions",
+              "text": "Also unlike NCSN, our βt are very small, which ensures that the forward process is reversible by a Markov chain with conditional Gaussians.",
+              "claim": "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。",
+              "claims": [
+                "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E6"
+            },
+            {
+              "category": "contributions",
+              "text": "Unlike NCSN, our forward process destroys signal (DKL(q(xT |x0) ‖ N(0, I)) ≈ 0), ensuring a close match between the prior and aggregate posterior of xT .",
+              "claim": "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。",
+              "claims": [
+                "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E7"
+            },
+            {
+              "category": "contributions",
+              "text": "Our model architecture, forward process definition, and prior differ from NCSN [55, 56] in subtle but important ways that improve sample quality, and, notably, we directly train our sampler as a latent variable model rather than adding it after training post-hoc.",
+              "claim": "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。",
+              "claims": [
+                "与 NCSN 的关键差异：前向过程每步按 √(1-βt) 缩放数据以保持方差稳定；βt 很小保证前向过程可被条件高斯马尔可夫链逆转；前向过程彻底破坏信号使先验与 xT 聚合后验匹配；且直接以隐变量模型训练采样器而非事后添加。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E8"
+            }
+          ],
+          "method": [
+            {
+              "category": "method",
+              "text": "We ignore the fact that the forward process variances βt are learnable by reparameterization and instead fix them to constants (see Section 4 for details). Thus, in our implementation, the approximate posterior q has no learnable parameters, so LT is a constant during training and can be ignored.",
+              "claim": "前向过程方差 βt 被固定为常数而非学习；重参数化 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并用 ϵθ 从 xt 预测噪声 ϵ，使目标类似多噪声尺度的去噪分数匹配。",
+              "claims": [
+                "前向过程方差 βt 被固定为常数而非学习；重参数化 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并用 ϵθ 从 xt 预测噪声 ϵ，使目标类似多噪声尺度的去噪分数匹配。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_4",
+              "section_title": "3.1 Forward process and LT",
+              "section_number": "5",
+              "page_start": 3,
+              "page_end": 3,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.1 Forward process and LT（第 3 页）",
+              "evidence_id": "E9"
+            },
+            {
+              "category": "method",
+              "text": "However, we can expand Eq. (8) further by reparameterizing Eq. (4) as xt(x0, ϵ) = √ ¯αtx0 + √1 - ¯αtϵ for ϵ ∼ N(0, I) and applying the forward process posterior formula (7): where ϵθ is a function approximator intended to predict ϵ from xt.",
+              "claim": "前向过程方差 βt 被固定为常数而非学习；重参数化 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并用 ϵθ 从 xt 预测噪声 ϵ，使目标类似多噪声尺度的去噪分数匹配。",
+              "claims": [
+                "前向过程方差 βt 被固定为常数而非学习；重参数化 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并用 ϵθ 从 xt 预测噪声 ϵ，使目标类似多噪声尺度的去噪分数匹配。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "page_start": 3,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页）",
+              "evidence_id": "E10"
+            },
+            {
+              "category": "method",
+              "text": "Furthermore, with the parameterization (11), Eq. (10) simplifies to: which resembles denoising score matching over multiple noise scales indexed by t [55].",
+              "claim": "前向过程方差 βt 被固定为常数而非学习；重参数化 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并用 ϵθ 从 xt 预测噪声 ϵ，使目标类似多噪声尺度的去噪分数匹配。",
+              "claims": [
+                "前向过程方差 βt 被固定为常数而非学习；重参数化 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并用 ϵθ 从 xt 预测噪声 ϵ，使目标类似多噪声尺度的去噪分数匹配。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "page_start": 3,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页）",
+              "evidence_id": "E11"
+            },
+            {
+              "category": "method",
+              "text": "To sample xt-1 ∼ pθ(xt-1|xt) is to compute xt-1 = 1 √αt (xt - βt √1-¯αt ϵθ(xt, t)) +σtz, where z ∼ N(0, I).",
+              "claim": "采样按 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z 逐步反向；训练算法为对 ‖ϵ - ϵθ(√ᾱt x0+√(1-ᾱt)ϵ, t)‖² 做梯度下降。",
+              "claims": [
+                "采样按 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z 逐步反向；训练算法为对 ‖ϵ - ϵθ(√ᾱt x0+√(1-ᾱt)ϵ, t)‖² 做梯度下降。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "page_start": 3,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页）",
+              "evidence_id": "E12"
+            },
+            {
+              "category": "method",
+              "text": "5: Take gradient descent step on ∇θ ∥∥ϵ - ϵθ(√ ¯αtx0 + √1 - ¯αtϵ, t)∥∥2",
+              "claim": "采样按 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z 逐步反向；训练算法为对 ‖ϵ - ϵθ(√ᾱt x0+√(1-ᾱt)ϵ, t)‖² 做梯度下降。",
+              "claims": [
+                "采样按 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z 逐步反向；训练算法为对 ‖ϵ - ϵθ(√ᾱt x0+√(1-ᾱt)ϵ, t)‖² 做梯度下降。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "table",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 4 页）",
+              "evidence_id": "E13"
+            },
+            {
+              "category": "method",
+              "text": "We assume that image data consists of integers in {0, 1, . . . , 255} scaled linearly to [-1, 1].",
+              "claim": "3.3 节数据缩放与 L0：图像整数 {0,...,255} 线性缩放到 [-1,1]；反向过程最后一项改为由 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，使变分下界成为离散数据的无损码长，无需加噪或引入缩放雅可比。",
+              "claims": [
+                "3.3 节数据缩放与 L0：图像整数 {0,...,255} 线性缩放到 [-1,1]；反向过程最后一项改为由 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，使变分下界成为离散数据的无损码长，无需加噪或引入缩放雅可比。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+              "evidence_id": "E14"
+            },
+            {
+              "category": "method",
+              "text": "To obtain discrete log likelihoods, we set the last term of the reverse process to an independent discrete decoder derived from the Gaussian N(x0;",
+              "claim": "3.3 节数据缩放与 L0：图像整数 {0,...,255} 线性缩放到 [-1,1]；反向过程最后一项改为由 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，使变分下界成为离散数据的无损码长，无需加噪或引入缩放雅可比。",
+              "claims": [
+                "3.3 节数据缩放与 L0：图像整数 {0,...,255} 线性缩放到 [-1,1]；反向过程最后一项改为由 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，使变分下界成为离散数据的无损码长，无需加噪或引入缩放雅可比。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+              "evidence_id": "E15"
+            },
+            {
+              "category": "method",
+              "text": "µθ(x1, 1), σ2 1 I): where D is the data dimensionality and the i superscript indicates extraction of one coordinate. (It would be straightforward to instead incorporate a more powerful decoder like a conditional autoregressive model, but we leave that to future work.) Similar to the discretized continuous distributions used in VAE decoders and autoregressive models [34, 52], our choice here ensures that the variational bound is a lossless codelength of discrete data, without need of adding noise to the data or incorporating the Jacobian of the scaling operation into the log likelihood.",
+              "claim": "3.3 节数据缩放与 L0：图像整数 {0,...,255} 线性缩放到 [-1,1]；反向过程最后一项改为由 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，使变分下界成为离散数据的无损码长，无需加噪或引入缩放雅可比。",
+              "claims": [
+                "3.3 节数据缩放与 L0：图像整数 {0,...,255} 线性缩放到 [-1,1]；反向过程最后一项改为由 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，使变分下界成为离散数据的无损码长，无需加噪或引入缩放雅可比。",
+                "3.3 节指出可改用更强的条件自回归解码器，但作者将其留作未来工作。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+              "evidence_id": "E16"
+            }
+          ],
+          "experiments": [
+            {
+              "category": "experiments",
+              "text": "With our FID score of 3.17, our unconditional model achieves better sample quality than most models in the literature, including class conditional models.",
+              "claim": "CIFAR10 主结果（Table 1）：无条件模型 FID 3.17（对训练集），优于多数文献模型包括类条件模型；对测试集 FID 为 5.24 仍优于许多文献训练集 FID。",
+              "claims": [
+                "CIFAR10 主结果（Table 1）：无条件模型 FID 3.17（对训练集），优于多数文献模型包括类条件模型；对测试集 FID 为 5.24 仍优于许多文献训练集 FID。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_9",
+              "section_title": "4.1 Sample quality",
+              "section_number": "10",
+              "page_start": 5,
+              "page_end": 5,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页）",
+              "evidence_id": "E17"
+            },
+            {
+              "category": "experiments",
+              "text": "when we compute it with respect to the test set, the score is 5.24, which is still better than many of the training set FID scores in the literature.",
+              "claim": "CIFAR10 主结果（Table 1）：无条件模型 FID 3.17（对训练集），优于多数文献模型包括类条件模型；对测试集 FID 为 5.24 仍优于许多文献训练集 FID。",
+              "claims": [
+                "CIFAR10 主结果（Table 1）：无条件模型 FID 3.17（对训练集），优于多数文献模型包括类条件模型；对测试集 FID 为 5.24 仍优于许多文献训练集 FID。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_9",
+              "section_title": "4.1 Sample quality",
+              "section_number": "10",
+              "page_start": 5,
+              "page_end": 5,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页）",
+              "evidence_id": "E18"
+            },
+            {
+              "category": "experiments",
+              "text": "Table 1 shows Inception scores, FID scores, and negative log likelihoods (lossless codelengths) on CIFAR10.",
+              "claim": "CIFAR10 主结果（Table 1）：无条件模型 FID 3.17（对训练集），优于多数文献模型包括类条件模型；对测试集 FID 为 5.24 仍优于许多文献训练集 FID。",
+              "claims": [
+                "CIFAR10 主结果（Table 1）：无条件模型 FID 3.17（对训练集），优于多数文献模型包括类条件模型；对测试集 FID 为 5.24 仍优于许多文献训练集 FID。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_9",
+              "section_title": "4.1 Sample quality",
+              "section_number": "10",
+              "page_start": 5,
+              "page_end": 5,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页）",
+              "evidence_id": "E19"
+            },
+            {
+              "category": "experiments",
+              "text": "FID=7.89 Figure 4: LSUN Bedroom samples.",
+              "claim": "LSUN 采样结果：Church FID=7.89，Bedroom FID=4.90。",
+              "claims": [
+                "LSUN 采样结果：Church FID=7.89，Bedroom FID=4.90。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_9",
+              "section_title": "4.1 Sample quality",
+              "section_number": "10",
+              "page_start": 5,
+              "page_end": 5,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页）",
+              "evidence_id": "E20"
+            },
+            {
+              "category": "experiments",
+              "text": "Predicting ϵ, as we proposed, performs approximately as well as predicting ˜µ when trained on the variational bound with fixed variances, but much better when trained with our simplified objective.",
+              "claim": "4.2 参数化与目标消融：预测 ϵ 在固定方差变分下界下与预测 µ̃ 相当，但在简化目标下明显更好；预测 µ̃ 仅在真变分下界下才表现好；学习反向方差 Σθ 导致训练不稳定且样本质量更差。",
+              "claims": [
+                "4.2 参数化与目标消融：预测 ϵ 在固定方差变分下界下与预测 µ̃ 相当，但在简化目标下明显更好；预测 µ̃ 仅在真变分下界下才表现好；学习反向方差 Σθ 导致训练不稳定且样本质量更差。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+              "section_title": "4.2 Reverse process parameterization and training objective ablation",
+              "section_number": "13",
+              "page_start": 6,
+              "page_end": 6,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页）",
+              "evidence_id": "E21"
+            },
+            {
+              "category": "experiments",
+              "text": "We find that the baseline option of predicting ˜µ works well only when trained on the true variational bound instead of unweighted mean squared error, a simplified objective akin to Eq. (14).",
+              "claim": "4.2 参数化与目标消融：预测 ϵ 在固定方差变分下界下与预测 µ̃ 相当，但在简化目标下明显更好；预测 µ̃ 仅在真变分下界下才表现好；学习反向方差 Σθ 导致训练不稳定且样本质量更差。",
+              "claims": [
+                "4.2 参数化与目标消融：预测 ϵ 在固定方差变分下界下与预测 µ̃ 相当，但在简化目标下明显更好；预测 µ̃ 仅在真变分下界下才表现好；学习反向方差 Σθ 导致训练不稳定且样本质量更差。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+              "section_title": "4.2 Reverse process parameterization and training objective ablation",
+              "section_number": "13",
+              "page_start": 6,
+              "page_end": 6,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页）",
+              "evidence_id": "E22"
+            },
+            {
+              "category": "experiments",
+              "text": "We also see that learning reverse process variances (by incorporating a parameterized diagonal Σθ(xt) into the variational bound) leads to unstable training and poorer sample quality compared to fixed variances.",
+              "claim": "4.2 参数化与目标消融：预测 ϵ 在固定方差变分下界下与预测 µ̃ 相当，但在简化目标下明显更好；预测 µ̃ 仅在真变分下界下才表现好；学习反向方差 Σθ 导致训练不稳定且样本质量更差。",
+              "claims": [
+                "4.2 参数化与目标消融：预测 ϵ 在固定方差变分下界下与预测 µ̃ 相当，但在简化目标下明显更好；预测 µ̃ 仅在真变分下界下才表现好；学习反向方差 Σθ 导致训练不稳定且样本质量更差。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+              "section_title": "4.2 Reverse process parameterization and training objective ablation",
+              "section_number": "13",
+              "page_start": 6,
+              "page_end": 6,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页）",
+              "evidence_id": "E23"
+            },
+            {
+              "category": "experiments",
+              "text": "The gap between train and test is at most 0.03 bits per dimension, which is comparable to the gaps reported with other likelihood-based models and indicates that our diffusion model is not overfitting (see Appendix D for nearest neighbor visualizations).",
+              "claim": "4.3 渐进编码：CIFAR10 无损码长训练/测试差距至多 0.03 bits/dim 说明未过拟合；最高质量模型 rate 1.78 bits/dim、distortion 1.97 bits/dim（RMSE 0.95/255），但无损码长不及其他似然模型，故结论是扩散模型是优秀的有损压缩器。",
+              "claims": [
+                "4.3 渐进编码：CIFAR10 无损码长训练/测试差距至多 0.03 bits/dim 说明未过拟合；最高质量模型 rate 1.78 bits/dim、distortion 1.97 bits/dim（RMSE 0.95/255），但无损码长不及其他似然模型，故结论是扩散模型是优秀的有损压缩器。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_13",
+              "section_title": "4.3 Progressive coding",
+              "section_number": "14",
+              "page_start": 6,
+              "page_end": 8,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.3 Progressive coding（第 6-8 页）",
+              "evidence_id": "E24"
+            }
+          ],
+          "limitations": [
+            {
+              "category": "limitations",
+              "text": "We can interpolate source images x0, x′0 ∼ q(x0) in latent space using q as a stochastic encoder, xt, x′t ∼ q(xt|x0), then decoding the linearly interpolated latent ¯xt = (1 - λ)x0 + λx′0 into image space by the reverse process, ¯x0 ∼ p(x0|¯xt).",
+              "claim": "4.4 插值：反向过程能高质量重建并平滑插值姿态、肤色、发型、表情、背景等属性，但无法插值眼镜（eyewear）。",
+              "claims": [
+                "4.4 插值：反向过程能高质量重建并平滑插值姿态、肤色、发型、表情、背景等属性，但无法插值眼镜（eyewear）。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+              "section_title": "4.4 Interpolation",
+              "section_number": "15",
+              "page_start": 8,
+              "page_end": 8,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页）",
+              "evidence_id": "E25"
+            },
+            {
+              "category": "limitations",
+              "text": "We have presented high quality image samples using diffusion models, and we have found connections among diffusion models and variational inference for training Markov chains, denoising score matching and annealed Langevin dynamics (and energy-based models by extension), autoregressive models, and progressive lossy compression.",
+              "claim": "结论：扩散模型对图像数据有优秀归纳偏置，未来将研究其在其他数据模态及其他生成模型组件中的用途。",
+              "claims": [
+                "结论：扩散模型对图像数据有优秀归纳偏置，未来将研究其在其他数据模态及其他生成模型组件中的用途。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_16",
+              "section_title": "6 Conclusion",
+              "section_number": "17",
+              "page_start": 9,
+              "page_end": 9,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 6 Conclusion（第 9 页）",
+              "evidence_id": "E26"
+            },
+            {
+              "category": "limitations",
+              "text": "Sample generation techniques can be employed to produce fake images and videos of high profile figures for political purposes.",
+              "claim": "广泛影响：生成模型存在被滥用于伪造政治人物图像视频、继承数据集偏见等风险，CNN 生成图像的细微缺陷目前可检测但改进后可能更难。",
+              "claims": [
+                "广泛影响：生成模型存在被滥用于伪造政治人物图像视频、继承数据集偏见等风险，CNN 生成图像的细微缺陷目前可检测但改进后可能更难。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_17",
+              "section_title": "Broader Impact",
+              "section_number": "18",
+              "page_start": 9,
+              "page_end": 9,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - Broader Impact（第 9 页）",
+              "evidence_id": "E27"
+            },
+            {
+              "category": "limitations",
+              "text": "Generative models also reflect the biases in the datasets on which they are trained.",
+              "claim": "广泛影响：生成模型存在被滥用于伪造政治人物图像视频、继承数据集偏见等风险，CNN 生成图像的细微缺陷目前可检测但改进后可能更难。",
+              "claims": [
+                "广泛影响：生成模型存在被滥用于伪造政治人物图像视频、继承数据集偏见等风险，CNN 生成图像的细微缺陷目前可检测但改进后可能更难。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_17",
+              "section_title": "Broader Impact",
+              "section_number": "18",
+              "page_start": 9,
+              "page_end": 9,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - Broader Impact（第 9 页）",
+              "evidence_id": "E28"
+            }
+          ]
+        },
+        "summaries": {
+          "contributions": {
+            "text": "本文的核心主张是：扩散概率模型（diffusion model）是一种用变分推断训练的、参数化的马尔可夫链，能在有限时间后产生与数据匹配的样本 [E1]；该链的转移被学习为对扩散过程的反向，而扩散过程是沿采样相反方向逐步加噪直至信号被破坏的马尔可夫链 [E2]。作者指出，扩散模型定义直接、训练高效，但据其所知此前尚无工作证明其能生成高质量样本 [E3]；本文则展示扩散模型实际上能够生成高质量样本，有时优于其他类型生成模型已发表的结果 [E4]。与前人 NCSN 相比，本文在模型架构、前向过程定义和先验上有微妙但重要的差异，从而提升样本质量，并且本文直接把采样器作为隐变量模型训练，而不是训练后再事后添加 [E8]。具体地，本文前向过程每一步用 √1 - βt 因子缩放数据，使加噪时方差不会增长，从而为神经网络反向过程提供一致缩放的输入 [E5]；βt 非常小，保证前向过程可由条件高斯马尔可夫链可逆 [E6]；前向过程破坏信号（DKL(q(xT |x0) ‖ N(0, I)) ≈ 0），确保先验与 xT 的聚合后验接近匹配 [E7]。",
+            "citations": [
+              "E1",
+              "E2",
+              "E3",
+              "E4",
+              "E8",
+              "E5",
+              "E6",
+              "E7"
+            ]
+          },
+          "method": {
+            "text": "方法上，作者忽略前向过程方差 βt 可通过重参数化学习这一事实，将其固定为常数，因此近似后验 q 没有可学习参数，训练中 LT 为常数并可忽略 [E9]。通过把式 (4) 重参数化为 xt(x0, ϵ) = √¯αt x0 + √1 - ¯αt ϵ（ϵ ∼ N(0, I)）并应用前向过程后验公式 (7)，可进一步展开式 (8)，其中 ϵθ 是意图从 xt 预测 ϵ 的函数近似器 [E10]；在该参数化 (11) 下，式 (10) 简化为类似在多个噪声尺度（由 t 索引）上的去噪分数匹配 [E11]。采样 xt-1 ∼ pθ(xt-1|xt) 即计算 xt-1 = 1/√αt (xt - βt/√1-¯αt ϵθ(xt, t)) + σt z，其中 z ∼ N(0, I) [E12]；训练时对 ∇θ ‖ϵ - ϵθ(√¯αt x0 + √1 - ¯αt ϵ, t)‖² 做梯度下降 [E13]。数据处理上，假设图像数据由 {0, 1, . . . , 255} 的整数线性缩放到 [-1, 1] [E14]；为获得离散对数似然，将反向过程最后一项设为由高斯 N(x0; µθ(x1, 1), σ1² I) 导出的独立离散解码器 [E15]，该选择使变分界成为离散数据的无损码长，无需向数据加噪或把缩放操作的雅可比纳入对数似然，而作者把更强解码器（如条件自回归模型）留作未来工作 [E16]。",
+            "citations": [
+              "E9",
+              "E10",
+              "E11",
+              "E12",
+              "E13",
+              "E14",
+              "E15",
+              "E16"
+            ]
+          },
+          "experiments": {
+            "text": "实验在 CIFAR10 上报告 Inception 分数、FID 分数和负对数似然（无损码长）[E19]。无条件模型取得 FID 3.17，样本质量优于文献中大多数模型，包括类条件模型 [E17]；当相对测试集计算时该分数为 5.24，仍优于文献中许多训练集 FID 分数 [E18]。LSUN Bedroom 样本的 FID=7.89 [E20]。在反向过程参数化与训练目标消融中，作者提出的预测 ϵ 在固定方差、以变分界训练时与预测 ˜µ 表现大致相当，但在其简化目标下训练时明显更好 [E21]；预测 ˜µ 的基线选项只有在以真实变分界而非无权重均方误差（类似式 (14) 的简化目标）训练时才表现良好 [E22]；通过把参数化对角 Σθ(xt) 纳入变分界来学习反向过程方差会导致训练不稳定且样本质量差于固定方差 [E23]。渐进编码方面，训练与测试之间差距至多 0.03 bits per dimension，与其他基于似然的模型所报告的差距相当，表明扩散模型没有过拟合 [E24]。",
+            "citations": [
+              "E19",
+              "E17",
+              "E18",
+              "E20",
+              "E21",
+              "E22",
+              "E23",
+              "E24"
+            ]
+          },
+          "limitations": {
+            "text": "作者承认的限制与边界包括：在插值实验中，使用 q 作为随机编码器对源图像 x0, x′0 ∼ q(x0) 在隐空间插值，取 xt, x′t ∼ q(xt|x0)，再通过反向过程把线性插值隐变量 ¯xt = (1 - λ)x0 + λx′0 解码回图像空间 ¯x0 ∼ p(x0|¯xt) [E25]。结论中作者总结已展示扩散模型的高质量图像样本，并发现扩散模型与马尔可夫链训练的变分推断、去噪分数匹配与退火朗之万动力学（以及由此扩展的能量模型）、自回归模型和渐进有损压缩之间的联系 [E26]。在更广泛影响方面，样本生成技术可被用于制作政治目的的高知名度人物虚假图像和视频 [E27]，生成模型也会反映其训练数据集的偏差 [E28]。",
+            "citations": [
+              "E25",
+              "E26",
+              "E27",
+              "E28"
+            ]
+          }
+        },
+        "summary_status": "ok",
+        "key_terms": [
+          "NCSN",
+          "DKL",
+          "VAE",
+          "FID",
+          "CIFAR10",
+          "LSUN"
+        ],
+        "note_markdown": "# Denoising Diffusion Probabilistic Models 精读笔记\n\n## 贡献与主张\n> 本文的核心主张是：扩散概率模型（diffusion model）是一种用变分推断训练的、参数化的马尔可夫链，能在有限时间后产生与数据匹配的样本 [E1]；该链的转移被学习为对扩散过程的反向，而扩散过程是沿采样相反方向逐步加噪直至信号被破坏的马尔可夫链 [E2]。作者指出，扩散模型定义直接、训练高效，但据其所知此前尚无工作证明其能生成高质量样本 [E3]；本文则展示扩散模型实际上能够生成高质量样本，有时优于其他类型生成模型已发表的结果 [E4]。与前人 NCSN 相比，本文在模型架构、前向过程定义和先验上有微妙但重要的差异，从而提升样本质量，并且本文直接把采样器作为隐变量模型训练，而不是训练后再事后添加 [E8]。具体地，本文前向过程每一步用 √1 - βt 因子缩放数据，使加噪时方差不会增长，从而为神经网络反向过程提供一致缩放的输入 [E5]；βt 非常小，保证前向过程可由条件高斯马尔可夫链可逆 [E6]；前向过程破坏信号（DKL(q(xT |x0) ‖ N(0, I)) ≈ 0），确保先验与 xT 的聚合后验接近匹配 [E7]。\n\n- [E1] A diffusion probabilistic model (which we will call a \"diffusion model\" for brevity) is a parameterized Markov chain trained using variational inference to produce samples matching the data after finite time.（Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页））\n- [E2] Transitions of this chain are learned to reverse a diffusion process, which is a Markov chain that gradually adds noise to the data in the opposite direction of sampling until signal is destroyed.（Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页））\n- [E3] Diffusion models are straightforward to define and efficient to train, but to the best of our knowledge, there has been no demonstration that they are capable of generating high quality samples.（Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页））\n- [E4] We show that diffusion models actually are capable of generating high quality samples, sometimes better than the published results on other types of generative mo（Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页））\n- [E5] Diffusion models scale down the data with each forward process step (by a √1 - βt factor) so that variance does not grow when adding noise, thus providing consistently scaled inputs to the neural net reverse process.（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n- [E6] Also unlike NCSN, our βt are very small, which ensures that the forward process is reversible by a Markov chain with conditional Gaussians.（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n- [E7] Unlike NCSN, our forward process destroys signal (DKL(q(xT |x0) ‖ N(0, I)) ≈ 0), ensuring a close match between the prior and aggregate posterior of xT .（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n- [E8] Our model architecture, forward process definition, and prior differ from NCSN [55, 56] in subtle but important ways that improve sample quality, and, notably, we directly train our sampler as a latent variable model rather than adding it after training post-hoc.（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n\n## 方法与机制\n> 方法上，作者忽略前向过程方差 βt 可通过重参数化学习这一事实，将其固定为常数，因此近似后验 q 没有可学习参数，训练中 LT 为常数并可忽略 [E9]。通过把式 (4) 重参数化为 xt(x0, ϵ) = √¯αt x0 + √1 - ¯αt ϵ（ϵ ∼ N(0, I)）并应用前向过程后验公式 (7)，可进一步展开式 (8)，其中 ϵθ 是意图从 xt 预测 ϵ 的函数近似器 [E10]；在该参数化 (11) 下，式 (10) 简化为类似在多个噪声尺度（由 t 索引）上的去噪分数匹配 [E11]。采样 xt-1 ∼ pθ(xt-1|xt) 即计算 xt-1 = 1/√αt (xt - βt/√1-¯αt ϵθ(xt, t)) + σt z，其中 z ∼ N(0, I) [E12]；训练时对 ∇θ ‖ϵ - ϵθ(√¯αt x0 + √1 - ¯αt ϵ, t)‖² 做梯度下降 [E13]。数据处理上，假设图像数据由 {0, 1, . . . , 255} 的整数线性缩放到 [-1, 1] [E14]；为获得离散对数似然，将反向过程最后一项设为由高斯 N(x0; µθ(x1, 1), σ1² I) 导出的独立离散解码器 [E15]，该选择使变分界成为离散数据的无损码长，无需向数据加噪或把缩放操作的雅可比纳入对数似然，而作者把更强解码器（如条件自回归模型）留作未来工作 [E16]。\n\n- [E9] We ignore the fact that the forward process variances βt are learnable by reparameterization and instead fix them to constants (see Section 4 for details). Thus, in our implementation, the approximate posterior q has no learnable parameters, so LT is a constant during training and can be ignored.（Denoising Diffusion Probabilistic Models - 3.1 Forward process and LT（第 3 页））\n- [E10] However, we can expand Eq. (8) further by reparameterizing Eq. (4) as xt(x0, ϵ) = √ ¯αtx0 + √1 - ¯αtϵ for ϵ ∼ N(0, I) and applying the forward process posterior formula (7): where ϵθ is a function approximator intended to predict ϵ from xt.（Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页））\n- [E11] Furthermore, with the parameterization (11), Eq. (10) simplifies to: which resembles denoising score matching over multiple noise scales indexed by t [55].（Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页））\n- [E12] To sample xt-1 ∼ pθ(xt-1|xt) is to compute xt-1 = 1 √αt (xt - βt √1-¯αt ϵθ(xt, t)) +σtz, where z ∼ N(0, I).（Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页））\n- [E13] 5: Take gradient descent step on ∇θ ∥∥ϵ - ϵθ(√ ¯αtx0 + √1 - ¯αtϵ, t)∥∥2（Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 4 页））\n- [E14] We assume that image data consists of integers in {0, 1, . . . , 255} scaled linearly to [-1, 1].（Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页））\n- [E15] To obtain discrete log likelihoods, we set the last term of the reverse process to an independent discrete decoder derived from the Gaussian N(x0;（Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页））\n- [E16] µθ(x1, 1), σ2 1 I): where D is the data dimensionality and the i superscript indicates extraction of one coordinate. (It would be straightforward to instead incorporate a more powerful decoder like a conditional autoregressive model, but we leave that to future work.) Similar to the discretized continuous distributions used in VAE decoders and autoregressive models [34, 52], our choice here ensures that the variational bound is a lossless codelength of discrete data, without need of adding noise to the data or incorporating the Jacobian of the scaling operation into the log likelihood.（Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页））\n\n## 实验与结果\n> 实验在 CIFAR10 上报告 Inception 分数、FID 分数和负对数似然（无损码长）[E19]。无条件模型取得 FID 3.17，样本质量优于文献中大多数模型，包括类条件模型 [E17]；当相对测试集计算时该分数为 5.24，仍优于文献中许多训练集 FID 分数 [E18]。LSUN Bedroom 样本的 FID=7.89 [E20]。在反向过程参数化与训练目标消融中，作者提出的预测 ϵ 在固定方差、以变分界训练时与预测 ˜µ 表现大致相当，但在其简化目标下训练时明显更好 [E21]；预测 ˜µ 的基线选项只有在以真实变分界而非无权重均方误差（类似式 (14) 的简化目标）训练时才表现良好 [E22]；通过把参数化对角 Σθ(xt) 纳入变分界来学习反向过程方差会导致训练不稳定且样本质量差于固定方差 [E23]。渐进编码方面，训练与测试之间差距至多 0.03 bits per dimension，与其他基于似然的模型所报告的差距相当，表明扩散模型没有过拟合 [E24]。\n\n- [E17] With our FID score of 3.17, our unconditional model achieves better sample quality than most models in the literature, including class conditional models.（Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页））\n- [E18] when we compute it with respect to the test set, the score is 5.24, which is still better than many of the training set FID scores in the literature.（Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页））\n- [E19] Table 1 shows Inception scores, FID scores, and negative log likelihoods (lossless codelengths) on CIFAR10.（Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页））\n- [E20] FID=7.89 Figure 4: LSUN Bedroom samples.（Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页））\n- [E21] Predicting ϵ, as we proposed, performs approximately as well as predicting ˜µ when trained on the variational bound with fixed variances, but much better when trained with our simplified objective.（Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页））\n- [E22] We find that the baseline option of predicting ˜µ works well only when trained on the true variational bound instead of unweighted mean squared error, a simplified objective akin to Eq. (14).（Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页））\n- [E23] We also see that learning reverse process variances (by incorporating a parameterized diagonal Σθ(xt) into the variational bound) leads to unstable training and poorer sample quality compared to fixed variances.（Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页））\n- [E24] The gap between train and test is at most 0.03 bits per dimension, which is comparable to the gaps reported with other likelihood-based models and indicates that our diffusion model is not overfitting (see Appendix D for nearest neighbor visualizations).（Denoising Diffusion Probabilistic Models - 4.3 Progressive coding（第 6-8 页））\n\n## 局限与未来工作\n> 作者承认的限制与边界包括：在插值实验中，使用 q 作为随机编码器对源图像 x0, x′0 ∼ q(x0) 在隐空间插值，取 xt, x′t ∼ q(xt|x0)，再通过反向过程把线性插值隐变量 ¯xt = (1 - λ)x0 + λx′0 解码回图像空间 ¯x0 ∼ p(x0|¯xt) [E25]。结论中作者总结已展示扩散模型的高质量图像样本，并发现扩散模型与马尔可夫链训练的变分推断、去噪分数匹配与退火朗之万动力学（以及由此扩展的能量模型）、自回归模型和渐进有损压缩之间的联系 [E26]。在更广泛影响方面，样本生成技术可被用于制作政治目的的高知名度人物虚假图像和视频 [E27]，生成模型也会反映其训练数据集的偏差 [E28]。\n\n- [E25] We can interpolate source images x0, x′0 ∼ q(x0) in latent space using q as a stochastic encoder, xt, x′t ∼ q(xt|x0), then decoding the linearly interpolated latent ¯xt = (1 - λ)x0 + λx′0 into image space by the reverse process, ¯x0 ∼ p(x0|¯xt).（Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页））\n- [E26] We have presented high quality image samples using diffusion models, and we have found connections among diffusion models and variational inference for training Markov chains, denoising score matching and annealed Langevin dynamics (and energy-based models by extension), autoregressive models, and progressive lossy compression.（Denoising Diffusion Probabilistic Models - 6 Conclusion（第 9 页））\n- [E27] Sample generation techniques can be employed to produce fake images and videos of high profile figures for political purposes.（Denoising Diffusion Probabilistic Models - Broader Impact（第 9 页））\n- [E28] Generative models also reflect the biases in the datasets on which they are trained.（Denoising Diffusion Probabilistic Models - Broader Impact（第 9 页））\n\n## 关键术语\n- NCSN、DKL、VAE、FID、CIFAR10、LSUN",
+        "trace": [
+          {
+            "action": "prefill",
+            "sections": [
+              "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "a8c5d8c82b677e4324460abc053254b4_paper_sec_21"
+            ]
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s6"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 2071,
+            "chars_total": 5200
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s7"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1125,
+            "chars_total": 6235
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s8"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1062,
+            "chars_total": 7225
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s9"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 966,
+            "chars_total": 8139
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s10"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 637,
+            "chars_total": 8717
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s13"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 833,
+            "chars_total": 9441
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s15"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 950,
+            "chars_total": 10333
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s17"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 617,
+            "chars_total": 10897
+          },
+          {
+            "action": "tool",
+            "step": 3,
+            "tool": "read_table",
+            "args": {
+              "element_id": "t1",
+              "limit": 1500
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 550,
+            "chars_total": 11390
+          },
+          {
+            "action": "tool",
+            "step": 3,
+            "tool": "read_table",
+            "args": {
+              "element_id": "t2",
+              "limit": 1200
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 515,
+            "chars_total": 11845
+          },
+          {
+            "action": "tool",
+            "step": 3,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s14",
+              "limit": 2000
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 2065,
+            "chars_total": 13845
+          },
+          {
+            "action": "tool",
+            "step": 3,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s21",
+              "limit": 1500
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1567,
+            "chars_total": 15345
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s15"
+            },
+            "why": "",
+            "repeated": true,
+            "chars": 965,
+            "chars_total": 15345
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s17"
+            },
+            "why": "",
+            "repeated": true,
+            "chars": 632,
+            "chars_total": 15345
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s18"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1883,
+            "chars_total": 17171
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s20"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 380,
+            "chars_total": 17486
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s3",
+              "limit": 1830
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1883,
+            "chars_total": 19316
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s4",
+              "limit": 678
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 762,
+            "chars_total": 19994
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s5",
+              "limit": 297
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 362,
+            "chars_total": 20291
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s14",
+              "offset": 2000,
+              "limit": 2409
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 2468,
+            "chars_total": 22691
+          },
+          {
+            "action": "tool",
+            "step": 6,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s14",
+              "offset": 0,
+              "limit": 2000
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 2065,
+            "chars_total": 24691
+          },
+          {
+            "action": "tool",
+            "step": 6,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s21",
+              "offset": 1500,
+              "limit": 2235
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 2305,
+            "chars_total": 26926
+          },
+          {
+            "action": "tool",
+            "step": 6,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s18",
+              "offset": 0,
+              "limit": 1826
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1883,
+            "chars_total": 28752
+          },
+          {
+            "action": "final",
+            "step": 7
+          },
+          {
+            "action": "verify_quotes",
+            "verified": 28,
+            "corrected": 2,
+            "unverified": 0,
+            "rejected": 0,
+            "declared_missing": [],
+            "failed_samples": []
+          }
+        ],
+        "coverage": {
+          "contributions": 8,
+          "method": 8,
+          "experiments": 8,
+          "limitations": 4
+        },
+        "coverage_ratio": 1.0,
+        "evidence_count": 28,
+        "missing_notes": [],
+        "citations": [
+          "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+          "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+          "Denoising Diffusion Probabilistic Models - 3.1 Forward process and LT（第 3 页）",
+          "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页）",
+          "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 4 页）",
+          "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+          "Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页）",
+          "Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页）",
+          "Denoising Diffusion Probabilistic Models - 4.3 Progressive coding（第 6-8 页）",
+          "Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页）",
+          "Denoising Diffusion Probabilistic Models - 6 Conclusion（第 9 页）",
+          "Denoising Diffusion Probabilistic Models - Broader Impact（第 9 页）"
+        ],
+        "status": "complete",
+        "sections_read": [
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_13",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_16",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_17",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_19",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_2",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_20",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_3",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_4",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_8",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_9"
+        ],
+        "budget": {
+          "max_sections": 23,
+          "sections_read": 17,
+          "remaining": 1248,
+          "steps": 7,
+          "max_steps": 22
+        },
+        "tables": [
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5_elem_2",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+            "section_title": "3.2 Reverse process and L1:T-1",
+            "page": 4,
+            "text": "1: repeat 2: x0 ∼ q(x0) 3: t ∼ Uniform({1, . . . , T}) 4: ϵ ∼N(0, I) 5: Take gradient descent step on ∇θ ∥∥ϵ - ϵθ(√ ¯αtx0 + √1 - ¯αtϵ, t)∥∥2 6: until converged, Algorithm 2 Sampling = 1: xT ∼N(0, I) 2: for t = T, . . . , 1 do 3: z ∼N(0, I) if t > 1, else z = 0 4: xt-1 = 1 √αt (xt - 1-αt √1-¯αt ϵθ(xt, t)) + σtz 5: end for 6: return x0 Equation (10) reveals that µθ must predict 1 √αt (xt - βt √1-¯αt ϵ) given xt. Since xt is available as input to the model, we may choose the parameterization"
+          },
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7_elem_1",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective",
+            "page": 5,
+            "text": "Table 1: CIFAR10 results. NLL measured in bits/dim. EBM [11].JEM [17] BigGAN [3] StyleGAN2 + ADA (v1) [29].Unconditional..Diffusion (original) [53].Gated PixelCNN [59] Sparse Transformer [7]..PixelIQN [43].EBM [11].NCSNv2 [56].NCSN [55].SNGAN [39].SNGAN-DDLS [4].StyleGAN2 + ADA (v1) [29].Ours fixed isotropic Σ).Ours...(Lsimple)....(L,... IS..8.30.8.76 9.22 10.06....4.60..5.29.6.78..8.87±0.12.8.22±0.05.9.09±0.10.9.74± 0.05....9.46±0.11.......7.67±0.13."
+          },
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7_elem_2",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective",
+            "page": 5,
+            "text": "FID..37.9.38.4 14.73 2.67....65.93..49.46.38.2.31.75.25.32.21.7.15.42.3.26..3.17.....13.51..... NLL Test (Train) Table 2:..tive ablation..train and range scores..Objective.5.40.≤ 3.03 ˜µ prediction.(2.90) 2.80 L, learned L, fixed..‖˜µ - ˜µθ..ϵ prediction.L, learned.L, fixed.ϵθ‖2.‖˜ϵ -..3.75 (3.72).≤...≤..3.70..(3.69).. Model.Conditional.......................... Model.Unconditional CIFAR10 reverse parameterization and training.Blank entries were unstable to.generated poor samples with out-of- IS.FID..(baseline).diagonal Σ 7.28±0.10 23.69"
+          },
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7_elem_3",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective",
+            "page": 5,
+            "text": "isotropic Σ 13.22.8.06±0.09.‖2 - -..(ours).diagonal Σ - -.isotropic Σ 7.67±0.13 13.51.(Lsimple) 9.46±0.11 3.17............ where t is uniform between 1 and T. The t = 1 case corresponds to L0 with the integral in the discrete decoder definition (13) approximated by the Gaussian probability density function times the bin width, ignoring σ2 1 and edge effects. The t > 1 cases correspond to an unweighted version of Eq. (12), analogous to the loss weighting used by the NCSN denoising score matching model [55]. (LT does not appear because the forward process variances βt are fixed.) Algorithm 1 displays the complete training procedure with this simplified objective."
+          }
+        ],
+        "images": [
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p001_01.png",
+            "caption": "",
+            "page": 1,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_0",
+            "section_title": "Denoising Diffusion Probabilistic Models"
+          },
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p002_02.png",
+            "caption": "",
+            "page": 2,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+            "section_title": "1 Introduction"
+          },
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p006_03.png",
+            "caption": "Figure 3: LSUN Church samples. FID=7.89",
+            "page": 6,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective"
+          },
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p006_04.png",
+            "caption": "",
+            "page": 6,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_10",
+            "section_title": "Algorithm 3 Sending x0"
+          }
+        ],
+        "review": "四个模块均已有 2 条以上可引用证据；方法覆盖 3.1-3.4 公式与算法，实验覆盖 CIFAR10/LSUN 主结果、消融、渐进编码与训练成本，局限来自 4.4、3.3、结论与 Broader Impact。"
+      }
+    },
+    {
+      "id": "ddpm_pointed",
+      "paper": "Denoising Diffusion Probabilistic Models",
+      "paper_type": "方法类·长论文",
+      "kind": "pointed",
+      "question": "重点讲清 3.3 的数据缩放与 L0、3.4 的 Lsimple、4.4 的插值实验和附录 A 的推导公式",
+      "metrics": {
+        "elapsed_s": 20.5,
+        "mode": "tool",
+        "status": "complete",
+        "fallback": false,
+        "cached": false,
+        "steps": 6,
+        "max_steps": 22,
+        "sections_read": 12,
+        "chars_read": 18111,
+        "evidence": 23,
+        "coverage_ratio": 1.0,
+        "missing_notes": [],
+        "verified": 23,
+        "unverified": 0,
+        "corrected": 3,
+        "rejects": 0,
+        "reject_kinds": {},
+        "invalid_outputs": 0,
+        "requested": [
+          {
+            "kind": "section",
+            "label": "3.3",
+            "exists": true,
+            "covered": true
+          },
+          {
+            "kind": "section",
+            "label": "3.4",
+            "exists": true,
+            "covered": true
+          },
+          {
+            "kind": "section",
+            "label": "4.4",
+            "exists": true,
+            "covered": true
+          },
+          {
+            "kind": "appendix",
+            "label": "附录",
+            "exists": true,
+            "covered": true
+          }
+        ],
+        "requested_covered": "4/4",
+        "requested_missing_targets": [],
+        "summary_chars": {
+          "contributions": 345,
+          "method": 594,
+          "experiments": 476,
+          "limitations": 189
+        }
+      },
+      "error": "",
+      "result": {
+        "agent": "reading",
+        "engine": "agent",
+        "mode": "tool",
+        "doc_hash": "a8c5d8c82b677e4324460abc053254b4",
+        "title": "Denoising Diffusion Probabilistic Models",
+        "year": null,
+        "focus": "",
+        "focus_category": "",
+        "outline": {
+          "doc_hash": "a8c5d8c82b677e4324460abc053254b4",
+          "title": "Denoising Diffusion Probabilistic Models",
+          "year": null,
+          "sections": [
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_0",
+              "section_title": "Denoising Diffusion Probabilistic Models",
+              "section_hierarchy": "Denoising Diffusion Probabilistic Models",
+              "section_number": "1",
+              "role": "title",
+              "page_start": 1,
+              "page_end": 1,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_hierarchy": "1 Introduction",
+              "section_number": "2",
+              "role": "introduction",
+              "page_start": 1,
+              "page_end": 2,
+              "chunk_count": 4,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_2",
+              "section_title": "2 Background",
+              "section_hierarchy": "2 Background",
+              "section_number": "3",
+              "role": "related_work",
+              "page_start": 2,
+              "page_end": 3,
+              "chunk_count": 3,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_3",
+              "section_title": "3 Diffusion models and denoising autoencoders",
+              "section_hierarchy": "3 Diffusion models and denoising autoencoders",
+              "section_number": "4",
+              "role": "method",
+              "page_start": 3,
+              "page_end": 3,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_4",
+              "section_title": "3.1 Forward process and LT",
+              "section_hierarchy": "3.1 Forward process and LT",
+              "section_number": "5",
+              "role": "method",
+              "page_start": 3,
+              "page_end": 3,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_hierarchy": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "role": "method",
+              "page_start": 3,
+              "page_end": 4,
+              "chunk_count": 5,
+              "table_count": 1,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_hierarchy": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "role": "method",
+              "page_start": 4,
+              "page_end": 4,
+              "chunk_count": 2,
+              "table_count": 0,
+              "image_count": 0,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+              "section_title": "3.4 Simplified training objective",
+              "section_hierarchy": "3.4 Simplified training objective",
+              "section_number": "8",
+              "role": "method",
+              "page_start": 4,
+              "page_end": 5,
+              "chunk_count": 5,
+              "table_count": 3,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_8",
+              "section_title": "4 Experiments",
+              "section_hierarchy": "4 Experiments",
+              "section_number": "9",
+              "role": "experiment",
+              "page_start": 5,
+              "page_end": 5,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_9",
+              "section_title": "4.1 Sample quality",
+              "section_hierarchy": "4.1 Sample quality",
+              "section_number": "10",
+              "role": "experiment",
+              "page_start": 5,
+              "page_end": 5,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_10",
+              "section_title": "Algorithm 3 Sending x0",
+              "section_hierarchy": "Algorithm 3 Sending x0",
+              "section_number": "11",
+              "role": "method",
+              "page_start": 6,
+              "page_end": 6,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_11",
+              "section_title": "Algorithm 4 Receiving",
+              "section_hierarchy": "Algorithm 4 Receiving",
+              "section_number": "12",
+              "role": "method",
+              "page_start": 6,
+              "page_end": 6,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+              "section_title": "4.2 Reverse process parameterization and training objective ablation",
+              "section_hierarchy": "4.2 Reverse process parameterization and training objective ablation",
+              "section_number": "13",
+              "role": "experiment",
+              "page_start": 6,
+              "page_end": 6,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_13",
+              "section_title": "4.3 Progressive coding",
+              "section_hierarchy": "4.3 Progressive coding",
+              "section_number": "14",
+              "role": "experiment",
+              "page_start": 6,
+              "page_end": 8,
+              "chunk_count": 6,
+              "table_count": 0,
+              "image_count": 3,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+              "section_title": "4.4 Interpolation",
+              "section_hierarchy": "4.4 Interpolation",
+              "section_number": "15",
+              "role": "experiment",
+              "page_start": 8,
+              "page_end": 8,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_15",
+              "section_title": "5 RelatedWork",
+              "section_hierarchy": "5 RelatedWork",
+              "section_number": "16",
+              "role": "related_work",
+              "page_start": 8,
+              "page_end": 8,
+              "chunk_count": 2,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_16",
+              "section_title": "6 Conclusion",
+              "section_hierarchy": "6 Conclusion",
+              "section_number": "17",
+              "role": "conclusion",
+              "page_start": 9,
+              "page_end": 9,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_17",
+              "section_title": "Broader Impact",
+              "section_hierarchy": "Broader Impact",
+              "section_number": "18",
+              "role": "limitation",
+              "page_start": 9,
+              "page_end": 9,
+              "chunk_count": 3,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_18",
+              "section_title": "Extra information",
+              "section_hierarchy": "Extra information",
+              "section_number": "19",
+              "role": "other",
+              "page_start": 13,
+              "page_end": 13,
+              "chunk_count": 5,
+              "table_count": 3,
+              "image_count": 0,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_19",
+              "section_title": "A Extended derivations",
+              "section_hierarchy": "A Extended derivations",
+              "section_number": "20",
+              "role": "other",
+              "page_start": 13,
+              "page_end": 13,
+              "chunk_count": 1,
+              "table_count": 0,
+              "image_count": 0,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_20",
+              "section_title": "B Experimental details",
+              "section_hierarchy": "B Experimental details",
+              "section_number": "21",
+              "role": "experiment",
+              "page_start": 14,
+              "page_end": 15,
+              "chunk_count": 5,
+              "table_count": 0,
+              "image_count": 2,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_hierarchy": "C Discussion on related work",
+              "section_number": "22",
+              "role": "related_work",
+              "page_start": 15,
+              "page_end": 15,
+              "chunk_count": 3,
+              "table_count": 0,
+              "image_count": 1,
+              "is_noise_section": false
+            },
+            {
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_22",
+              "section_title": "D Samples",
+              "section_hierarchy": "D Samples",
+              "section_number": "23",
+              "role": "other",
+              "page_start": 15,
+              "page_end": 18,
+              "chunk_count": 4,
+              "table_count": 0,
+              "image_count": 3,
+              "is_noise_section": false
+            }
+          ],
+          "counts": {
+            "sections": 23,
+            "tables": 7,
+            "images": 10,
+            "noise_sections": 0
+          }
+        },
+        "notes": {
+          "contributions": [
+            {
+              "category": "contributions",
+              "text": "Diffusion models are straightforward to define and efficient to train, but to the best of our knowledge, there has been no demonstration that they are capable of generating high quality samples.",
+              "claim": "论文主张扩散模型此前虽易定义、易训练，但从未被证明能生成高质量样本；本文首次展示其可生成高质量样本，有时优于其他生成模型的已发表结果。",
+              "claims": [
+                "论文主张扩散模型此前虽易定义、易训练，但从未被证明能生成高质量样本；本文首次展示其可生成高质量样本，有时优于其他生成模型的已发表结果。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_number": "2",
+              "page_start": 1,
+              "page_end": 2,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+              "evidence_id": "E1"
+            },
+            {
+              "category": "contributions",
+              "text": "We show that diffusion models actually are capable of generating high quality samples, sometimes better than the published results on other types of generative mo",
+              "claim": "论文主张扩散模型此前虽易定义、易训练，但从未被证明能生成高质量样本；本文首次展示其可生成高质量样本，有时优于其他生成模型的已发表结果。",
+              "claims": [
+                "论文主张扩散模型此前虽易定义、易训练，但从未被证明能生成高质量样本；本文首次展示其可生成高质量样本，有时优于其他生成模型的已发表结果。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "section_title": "1 Introduction",
+              "section_number": "2",
+              "page_start": 1,
+              "page_end": 2,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+              "evidence_id": "E2"
+            },
+            {
+              "category": "contributions",
+              "text": "Our model architecture, forward process definition, and prior differ from NCSN [55, 56] in subtle but important ways that improve sample quality, and, notably, we directly train our sampler as a latent variable model rather than adding it after training post-hoc.",
+              "claim": "与 NCSN 相比，本文在架构、前向过程定义和先验上都有细微但重要的差异，并且直接把采样器当作潜变量模型训练，而不是训练后再事后添加。",
+              "claims": [
+                "与 NCSN 相比，本文在架构、前向过程定义和先验上都有细微但重要的差异，并且直接把采样器当作潜变量模型训练，而不是训练后再事后添加。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E3"
+            },
+            {
+              "category": "contributions",
+              "text": "Thus, our training procedure directly trains our sampler to match the data distribution after T steps: it trains the sampler as a latent variable model using variational inference.",
+              "claim": "与 NCSN 相比，本文在架构、前向过程定义和先验上都有细微但重要的差异，并且直接把采样器当作潜变量模型训练，而不是训练后再事后添加。",
+              "claims": [
+                "与 NCSN 相比，本文在架构、前向过程定义和先验上都有细微但重要的差异，并且直接把采样器当作潜变量模型训练，而不是训练后再事后添加。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E4"
+            },
+            {
+              "category": "contributions",
+              "text": "Diffusion models scale down the data with each forward process step (by a √1 - βt factor) so that variance does not grow when adding noise, thus providing consistently scaled inputs to the neural net reverse process.",
+              "claim": "前向过程每一步按 √(1-βt) 因子缩放数据，使加噪时方差不增长，从而给反向过程网络提供尺度一致的输入；且 βt 很小，保证前向过程可被条件高斯马尔可夫链逆转。",
+              "claims": [
+                "前向过程每一步按 √(1-βt) 因子缩放数据，使加噪时方差不增长，从而给反向过程网络提供尺度一致的输入；且 βt 很小，保证前向过程可被条件高斯马尔可夫链逆转。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E5"
+            },
+            {
+              "category": "contributions",
+              "text": "Also unlike NCSN, our βt are very small, which ensures that the forward process is reversible by a Markov chain with conditional Gaussians.",
+              "claim": "前向过程每一步按 √(1-βt) 因子缩放数据，使加噪时方差不增长，从而给反向过程网络提供尺度一致的输入；且 βt 很小，保证前向过程可被条件高斯马尔可夫链逆转。",
+              "claims": [
+                "前向过程每一步按 √(1-βt) 因子缩放数据，使加噪时方差不增长，从而给反向过程网络提供尺度一致的输入；且 βt 很小，保证前向过程可被条件高斯马尔可夫链逆转。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+              "section_title": "C Discussion on related work",
+              "section_number": "22",
+              "page_start": 15,
+              "page_end": 15,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+              "evidence_id": "E6"
+            }
+          ],
+          "method": [
+            {
+              "category": "method",
+              "text": "We assume that image data consists of integers in {0, 1, . . . , 255} scaled linearly to [-1, 1].",
+              "claim": "3.3 数据缩放：图像数据为 {0,…,255} 的整数并线性缩放到 [-1,1]，使反向过程从标准正态先验 p(xT) 出发时输入尺度一致。",
+              "claims": [
+                "3.3 数据缩放：图像数据为 {0,…,255} 的整数并线性缩放到 [-1,1]，使反向过程从标准正态先验 p(xT) 出发时输入尺度一致。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+              "evidence_id": "E7"
+            },
+            {
+              "category": "method",
+              "text": "This ensures that the neural network reverse process operates on consistently scaled inputs starting from the standard normal prior p(xT ).",
+              "claim": "3.3 数据缩放：图像数据为 {0,…,255} 的整数并线性缩放到 [-1,1]，使反向过程从标准正态先验 p(xT) 出发时输入尺度一致。",
+              "claims": [
+                "3.3 数据缩放：图像数据为 {0,…,255} 的整数并线性缩放到 [-1,1]，使反向过程从标准正态先验 p(xT) 出发时输入尺度一致。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+              "evidence_id": "E8"
+            },
+            {
+              "category": "method",
+              "text": "To obtain discrete log likelihoods, we set the last term of the reverse process to an independent discrete decoder derived from the Gaussian N(x0;",
+              "claim": "3.3 的 L0：把反向过程最后一项设为由高斯 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，逐坐标积分得到离散对数似然；该选择使变分下界成为离散数据的无损码长，无需给数据加噪或引入缩放操作的 Jacobian。",
+              "claims": [
+                "3.3 的 L0：把反向过程最后一项设为由高斯 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，逐坐标积分得到离散对数似然；该选择使变分下界成为离散数据的无损码长，无需给数据加噪或引入缩放操作的 Jacobian。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+              "evidence_id": "E9"
+            },
+            {
+              "category": "method",
+              "text": "µθ(x1, 1), σ2 1 I): where D is the data dimensionality and the i superscript indicates extraction of one coordinate. (It would be straightforward to instead incorporate a more powerful decoder like a conditional autoregressive model, but we leave that to future work.) Similar to the discretized continuous distributions used in VAE decoders and autoregressive models [34, 52], our choice here ensures that the variational bound is a lossless codelength of discrete data, without need of adding noise to the data or incorporating the Jacobian of the scaling operation into the log likelihood.",
+              "claim": "3.3 的 L0：把反向过程最后一项设为由高斯 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，逐坐标积分得到离散对数似然；该选择使变分下界成为离散数据的无损码长，无需给数据加噪或引入缩放操作的 Jacobian。",
+              "claims": [
+                "3.3 的 L0：把反向过程最后一项设为由高斯 N(x0; µθ(x1,1), σ1²I) 导出的独立离散解码器，逐坐标积分得到离散对数似然；该选择使变分下界成为离散数据的无损码长，无需给数据加噪或引入缩放操作的 Jacobian。",
+                "3.3 中更强大的解码器（如条件自回归模型）被明确留作未来工作，本文只用独立离散解码器。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+              "section_title": "3.3 Data scaling, reverse process decoder, and L0",
+              "section_number": "7",
+              "page_start": 4,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+              "evidence_id": "E10"
+            },
+            {
+              "category": "method",
+              "text": "However, we can expand Eq. (8) further by reparameterizing Eq. (4) as xt(x0, ϵ) = √ ¯αtx0 + √1 - ¯αtϵ for ϵ ∼ N(0, I) and applying the forward process posterior formula (7): where ϵθ is a function approximator intended to predict ϵ from xt.",
+              "claim": "3.2 的重参数化把前向过程写成 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并令 ϵθ 从 xt 预测 ϵ；采样时 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z。",
+              "claims": [
+                "3.2 的重参数化把前向过程写成 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并令 ϵθ 从 xt 预测 ϵ；采样时 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "page_start": 3,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页）",
+              "evidence_id": "E11"
+            },
+            {
+              "category": "method",
+              "text": "To sample xt-1 ∼ pθ(xt-1|xt) is to compute xt-1 = 1 √αt (xt - βt √1-¯αt ϵθ(xt, t)) +σtz, where z ∼ N(0, I).",
+              "claim": "3.2 的重参数化把前向过程写成 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并令 ϵθ 从 xt 预测 ϵ；采样时 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z。",
+              "claims": [
+                "3.2 的重参数化把前向过程写成 xt(x0,ϵ)=√ᾱt x0+√(1-ᾱt)ϵ，并令 ϵθ 从 xt 预测 ϵ；采样时 xt-1 = (1/√αt)(xt - βt/√(1-ᾱt) ϵθ(xt,t)) + σt z。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+              "section_title": "3.2 Reverse process and L1:T-1",
+              "section_number": "6",
+              "page_start": 3,
+              "page_end": 4,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页）",
+              "evidence_id": "E12"
+            },
+            {
+              "category": "method",
+              "text": "However, we found it beneficial to sample quality (and simpler to implement) to train on the following variant of the variational bound: Since our simplified objective (14) discards the weighting in Eq. (12), it is a weighted variational bound that emphasizes different aspects of reconstruction compared to the standard variational bound [18, 22].",
+              "claim": "3.4 的 Lsimple：训练时改用变分下界的简化变体（式 14），它丢弃式 (12) 中的权重，成为强调不同重建侧面的加权变分下界；该设置使小 t 的损失项被降权，让网络聚焦更大 t 的更难去噪任务。",
+              "claims": [
+                "3.4 的 Lsimple：训练时改用变分下界的简化变体（式 14），它丢弃式 (12) 中的权重，成为强调不同重建侧面的加权变分下界；该设置使小 t 的损失项被降权，让网络聚焦更大 t 的更难去噪任务。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+              "section_title": "3.4 Simplified training objective",
+              "section_number": "8",
+              "page_start": 4,
+              "page_end": 5,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 4-5 页）",
+              "evidence_id": "E13"
+            },
+            {
+              "category": "method",
+              "text": "These terms train the network to denoise data with very small amounts of noise, so it is beneficial to down-weight them so that the network can focus on more difficult denoising tasks at larger t terms.",
+              "claim": "3.4 的 Lsimple：训练时改用变分下界的简化变体（式 14），它丢弃式 (12) 中的权重，成为强调不同重建侧面的加权变分下界；该设置使小 t 的损失项被降权，让网络聚焦更大 t 的更难去噪任务。",
+              "claims": [
+                "3.4 的 Lsimple：训练时改用变分下界的简化变体（式 14），它丢弃式 (12) 中的权重，成为强调不同重建侧面的加权变分下界；该设置使小 t 的损失项被降权，让网络聚焦更大 t 的更难去噪任务。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+              "section_title": "3.4 Simplified training objective",
+              "section_number": "8",
+              "page_start": 4,
+              "page_end": 5,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 4-5 页）",
+              "evidence_id": "E14"
+            }
+          ],
+          "experiments": [
+            {
+              "category": "experiments",
+              "text": "With our FID score of 3.17, our unconditional model achieves better sample quality than most models in the literature, including class conditional models.",
+              "claim": "主结果：无条件 CIFAR10 模型 FID 为 3.17，优于文献中大多数模型，包括类条件模型。",
+              "claims": [
+                "主结果：无条件 CIFAR10 模型 FID 为 3.17，优于文献中大多数模型，包括类条件模型。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_9",
+              "section_title": "4.1 Sample quality",
+              "section_number": "10",
+              "page_start": 5,
+              "page_end": 5,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页）",
+              "evidence_id": "E15"
+            },
+            {
+              "category": "experiments",
+              "text": "Table 1: CIFAR10 results. NLL measured in bits/dim.",
+              "claim": "Table 1 的 CIFAR10 结果中，本文 Lsimple 模型 FID 为 3.17、NLL 9.46±0.11 bits/dim，而原始扩散模型 NLL 为 8.30、FID 37.9，NCSN 为 8.87±0.12 / 25.32。",
+              "claims": [
+                "Table 1 的 CIFAR10 结果中，本文 Lsimple 模型 FID 为 3.17、NLL 9.46±0.11 bits/dim，而原始扩散模型 NLL 为 8.30、FID 37.9，NCSN 为 8.87±0.12 / 25.32。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+              "section_title": "3.4 Simplified training objective",
+              "section_number": "8",
+              "page_start": 5,
+              "page_end": 5,
+              "element_type": "table",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 5 页）",
+              "evidence_id": "E16"
+            },
+            {
+              "category": "experiments",
+              "text": "(Lsimple) 9.46±0.11 3.17",
+              "claim": "Table 1 的 CIFAR10 结果中，本文 Lsimple 模型 FID 为 3.17、NLL 9.46±0.11 bits/dim，而原始扩散模型 NLL 为 8.30、FID 37.9，NCSN 为 8.87±0.12 / 25.32。",
+              "claims": [
+                "Table 1 的 CIFAR10 结果中，本文 Lsimple 模型 FID 为 3.17、NLL 9.46±0.11 bits/dim，而原始扩散模型 NLL 为 8.30、FID 37.9，NCSN 为 8.87±0.12 / 25.32。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+              "section_title": "3.4 Simplified training objective",
+              "section_number": "8",
+              "page_start": 5,
+              "page_end": 5,
+              "element_type": "table",
+              "citation": "Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 5 页）",
+              "evidence_id": "E17"
+            },
+            {
+              "category": "experiments",
+              "text": "We also see that learning reverse process variances (by incorporating a parameterized diagonal Σθ(xt) into the variational bound) leads to unstable training and poorer sample quality compared to fixed variances.",
+              "claim": "4.2 消融：预测 ϵ 在固定方差、用变分下界训练时与预测 µ̃ 表现大致相当，但在简化目标下训练时明显更好。",
+              "claims": [
+                "4.2 消融：预测 ϵ 在固定方差、用变分下界训练时与预测 µ̃ 表现大致相当，但在简化目标下训练时明显更好。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+              "section_title": "4.2 Reverse process parameterization and training objective ablation",
+              "section_number": "13",
+              "page_start": 6,
+              "page_end": 6,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页）",
+              "evidence_id": "E18"
+            },
+            {
+              "category": "experiments",
+              "text": "We can interpolate source images x0, x′0 ∼ q(x0) in latent space using q as a stochastic encoder, xt, x′t ∼ q(xt|x0), then decoding the linearly interpolated latent ¯xt = (1 - λ)x0 + λx′0 into image space by the reverse process, ¯x0 ∼ p(x0|¯xt).",
+              "claim": "4.4 插值实验：用 q 作随机编码器取 xt, x′t ∼ q(xt|x0)，把线性插值 x̄t=(1-λ)x0+λx′0 经反向过程解码为 x̄0 ∼ p(x0|x̄t)；对不同 λ 固定噪声使 xt 与 x′t 不变。",
+              "claims": [
+                "4.4 插值实验：用 q 作随机编码器取 xt, x′t ∼ q(xt|x0)，把线性插值 x̄t=(1-λ)x0+λx′0 经反向过程解码为 x̄0 ∼ p(x0|x̄t)；对不同 λ 固定噪声使 xt 与 x′t 不变。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+              "section_title": "4.4 Interpolation",
+              "section_number": "15",
+              "page_start": 8,
+              "page_end": 8,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页）",
+              "evidence_id": "E19"
+            },
+            {
+              "category": "experiments",
+              "text": "We fixed the noise for different values of λ so xt and x′t remain the same.",
+              "claim": "4.4 插值实验：用 q 作随机编码器取 xt, x′t ∼ q(xt|x0)，把线性插值 x̄t=(1-λ)x0+λx′0 经反向过程解码为 x̄0 ∼ p(x0|x̄t)；对不同 λ 固定噪声使 xt 与 x′t 不变。",
+              "claims": [
+                "4.4 插值实验：用 q 作随机编码器取 xt, x′t ∼ q(xt|x0)，把线性插值 x̄t=(1-λ)x0+λx′0 经反向过程解码为 x̄0 ∼ p(x0|x̄t)；对不同 λ 固定噪声使 xt 与 x′t 不变。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+              "section_title": "4.4 Interpolation",
+              "section_number": "15",
+              "page_start": 8,
+              "page_end": 8,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页）",
+              "evidence_id": "E20"
+            },
+            {
+              "category": "experiments",
+              "text": "8 (right) shows interpolations and reconstructions of original CelebA-HQ 256 × 256 images (t = 500).",
+              "claim": "4.4 结果：在 CelebA-HQ 256×256 原图（t=500）上反向过程给出高质量重建和平滑插值，姿态、肤色、发型、表情、背景平滑变化，但眼镜不变；t 越大插值越粗糙多样，t=1000 时出现新样本。",
+              "claims": [
+                "4.4 结果：在 CelebA-HQ 256×256 原图（t=500）上反向过程给出高质量重建和平滑插值，姿态、肤色、发型、表情、背景平滑变化，但眼镜不变；t 越大插值越粗糙多样，t=1000 时出现新样本。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+              "section_title": "4.4 Interpolation",
+              "section_number": "15",
+              "page_start": 8,
+              "page_end": 8,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页）",
+              "evidence_id": "E21"
+            },
+            {
+              "category": "experiments",
+              "text": "The reverse process produces high-quality reconstructions, and plausible interpolations that smoothly vary attributes such as pose, skin tone, hairstyle, expression and background, but not eyewear.",
+              "claim": "4.4 结果：在 CelebA-HQ 256×256 原图（t=500）上反向过程给出高质量重建和平滑插值，姿态、肤色、发型、表情、背景平滑变化，但眼镜不变；t 越大插值越粗糙多样，t=1000 时出现新样本。",
+              "claims": [
+                "4.4 结果：在 CelebA-HQ 256×256 原图（t=500）上反向过程给出高质量重建和平滑插值，姿态、肤色、发型、表情、背景平滑变化，但眼镜不变；t 越大插值越粗糙多样，t=1000 时出现新样本。",
+                "4.4 插值中眼镜属性无法随插值平滑变化，说明该属性未被模型良好解耦。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+              "section_title": "4.4 Interpolation",
+              "section_number": "15",
+              "page_start": 8,
+              "page_end": 8,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页）",
+              "evidence_id": "E22"
+            }
+          ],
+          "limitations": [
+            {
+              "category": "limitations",
+              "text": "We have presented high quality image samples using diffusion models, and we have found connections among diffusion models and variational inference for training Markov chains, denoising score matching and annealed Langevin dynamics (and energy-based models by extension), autoregressive models, and progressive lossy compression.",
+              "claim": "结论指出扩散模型对图像数据似乎有优秀归纳偏置，未来工作将考察其在其他数据模态及其他生成模型组件中的用途。",
+              "claims": [
+                "结论指出扩散模型对图像数据似乎有优秀归纳偏置，未来工作将考察其在其他数据模态及其他生成模型组件中的用途。"
+              ],
+              "matched_terms": [],
+              "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_16",
+              "section_title": "6 Conclusion",
+              "section_number": "17",
+              "page_start": 9,
+              "page_end": 9,
+              "element_type": "text",
+              "citation": "Denoising Diffusion Probabilistic Models - 6 Conclusion（第 9 页）",
+              "evidence_id": "E23"
+            }
+          ]
+        },
+        "summaries": {
+          "contributions": {
+            "text": "本文的核心主张是扩散模型此前虽易于定义和训练，但尚无工作证明其能生成高质量样本 [E1]；本文证明扩散模型确实能生成高质量样本，有时优于其他类型生成模型的已发表结果 [E2]。与前人工作（NCSN）的差异在于：模型架构、前向过程定义和先验与 NCSN 有细微但重要的不同，从而提升样本质量，并且本文直接将采样器作为潜变量模型训练，而非在训练后事后添加 [E3]。具体而言，训练过程使用变分推断将采样器作为潜变量模型直接训练，使其在 T 步后匹配数据分布 [E4]。此外，扩散模型在每个前向步骤用 √1 - βt 因子缩放数据，使加噪时方差不增长，从而为神经网络反向过程提供一致缩放的输入 [E5]；与 NCSN 不同，本文的 βt 非常小，确保前向过程可由条件高斯马尔可夫链可逆 [E6]。",
+            "citations": [
+              "E1",
+              "E2",
+              "E3",
+              "E4",
+              "E5",
+              "E6"
+            ]
+          },
+          "method": {
+            "text": "方法上，假设图像数据由 {0, 1, . . . , 255} 的整数线性缩放到 [-1, 1] [E7]，以确保神经网络反向过程从标准正态先验 p(xT) 出发时操作在一致缩放的输入上 [E8]。3.3 节将反向过程最后一项设为从高斯 N(x0; µθ(x1, 1), σ2 1 I) 导出的独立离散解码器，以获得离散对数似然 [E9]；该选择使变分界成为离散数据的无损码长，无需向数据加噪或将缩放操作的雅可比纳入对数似然，并指出可改用更强的解码器如条件自回归模型但留待未来工作 [E10]。反向过程通过将 Eq. (4) 重参数化为 xt(x0, ϵ) = √¯αtx0 + √1 - ¯αtϵ 并应用前向过程后验公式展开 Eq. (8)，其中 ϵθ 是用于从 xt 预测 ϵ 的函数近似器 [E11]；采样 xt-1 ∼ pθ(xt-1|xt) 即计算 xt-1 = 1/√αt (xt - βt/√1-¯αt ϵθ(xt, t)) + σtz，其中 z ∼ N(0, I) [E12]。3.4 节发现训练变分界的一个变体对样本质量有益且更易实现，该简化目标 (14) 丢弃了 Eq. (12) 中的加权，是一种加权变分界，与标准变分界强调的重建方面不同 [E13]；这些项训练网络去噪极少量噪声的数据，因此对它们降权有益，使网络能聚焦于更大 t 项上更困难的去噪任务 [E14]。",
+            "citations": [
+              "E7",
+              "E8",
+              "E9",
+              "E10",
+              "E11",
+              "E12",
+              "E13",
+              "E14"
+            ]
+          },
+          "experiments": {
+            "text": "实验方面，无条件模型取得 FID 分数 3.17，样本质量优于文献中大多数模型，包括类条件模型 [E15]。表 1 报告 CIFAR10 结果，NLL 以 bits/dim 度量 [E16]，其中 Lsimple 对应 9.46±0.11 与 3.17 [E17]。消融显示，通过将参数化对角 Σθ(xt) 纳入变分界来学习反向过程方差会导致训练不稳定且样本质量差于固定方差 [E18]。4.4 节插值实验中，使用 q 作为随机编码器在潜空间对源图像 x0, x′0 ∼ q(x0) 插值：取 xt, x′t ∼ q(xt|x0)，再通过反向过程将线性插值潜变量 ¯xt = (1 - λ)x0 + λx′0 解码为图像空间 ¯x0 ∼ p(x0|¯xt) [E19]；对不同 λ 固定噪声以使 xt 和 x′t 保持不变 [E20]。图 8（右）展示原始 CelebA-HQ 256 × 256 图像（t = 500）的插值与重建 [E21]；反向过程产生高质量重建和合理的插值，姿态、肤色、发型、表情和背景等属性平滑变化，但眼镜不变化 [E22]。",
+            "citations": [
+              "E15",
+              "E16",
+              "E17",
+              "E18",
+              "E19",
+              "E20",
+              "E21",
+              "E22"
+            ]
+          },
+          "limitations": {
+            "text": "作者在结论中总结已展示扩散模型的高质量图像样本，并发现扩散模型与马尔可夫链训练的变分推断、去噪分数匹配与退火朗之万动力学（以及扩展的能量模型）、自回归模型和渐进有损压缩之间的联系 [E23]。证据中作者承认的限制包括：3.3 节指出可改用更强的解码器如条件自回归模型但留待未来工作 [E10]；4.2 节消融显示学习反向过程方差导致训练不稳定且样本质量差于固定方差 [E18]。",
+            "citations": [
+              "E23",
+              "E10",
+              "E18"
+            ]
+          }
+        },
+        "summary_status": "ok",
+        "key_terms": [
+          "NCSN",
+          "VAE",
+          "FID",
+          "CIFAR10",
+          "NLL"
+        ],
+        "note_markdown": "# Denoising Diffusion Probabilistic Models 精读笔记\n\n## 贡献与主张\n> 本文的核心主张是扩散模型此前虽易于定义和训练，但尚无工作证明其能生成高质量样本 [E1]；本文证明扩散模型确实能生成高质量样本，有时优于其他类型生成模型的已发表结果 [E2]。与前人工作（NCSN）的差异在于：模型架构、前向过程定义和先验与 NCSN 有细微但重要的不同，从而提升样本质量，并且本文直接将采样器作为潜变量模型训练，而非在训练后事后添加 [E3]。具体而言，训练过程使用变分推断将采样器作为潜变量模型直接训练，使其在 T 步后匹配数据分布 [E4]。此外，扩散模型在每个前向步骤用 √1 - βt 因子缩放数据，使加噪时方差不增长，从而为神经网络反向过程提供一致缩放的输入 [E5]；与 NCSN 不同，本文的 βt 非常小，确保前向过程可由条件高斯马尔可夫链可逆 [E6]。\n\n- [E1] Diffusion models are straightforward to define and efficient to train, but to the best of our knowledge, there has been no demonstration that they are capable of generating high quality samples.（Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页））\n- [E2] We show that diffusion models actually are capable of generating high quality samples, sometimes better than the published results on other types of generative mo（Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页））\n- [E3] Our model architecture, forward process definition, and prior differ from NCSN [55, 56] in subtle but important ways that improve sample quality, and, notably, we directly train our sampler as a latent variable model rather than adding it after training post-hoc.（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n- [E4] Thus, our training procedure directly trains our sampler to match the data distribution after T steps: it trains the sampler as a latent variable model using variational inference.（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n- [E5] Diffusion models scale down the data with each forward process step (by a √1 - βt factor) so that variance does not grow when adding noise, thus providing consistently scaled inputs to the neural net reverse process.（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n- [E6] Also unlike NCSN, our βt are very small, which ensures that the forward process is reversible by a Markov chain with conditional Gaussians.（Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页））\n\n## 方法与机制\n> 方法上，假设图像数据由 {0, 1, . . . , 255} 的整数线性缩放到 [-1, 1] [E7]，以确保神经网络反向过程从标准正态先验 p(xT) 出发时操作在一致缩放的输入上 [E8]。3.3 节将反向过程最后一项设为从高斯 N(x0; µθ(x1, 1), σ2 1 I) 导出的独立离散解码器，以获得离散对数似然 [E9]；该选择使变分界成为离散数据的无损码长，无需向数据加噪或将缩放操作的雅可比纳入对数似然，并指出可改用更强的解码器如条件自回归模型但留待未来工作 [E10]。反向过程通过将 Eq. (4) 重参数化为 xt(x0, ϵ) = √¯αtx0 + √1 - ¯αtϵ 并应用前向过程后验公式展开 Eq. (8)，其中 ϵθ 是用于从 xt 预测 ϵ 的函数近似器 [E11]；采样 xt-1 ∼ pθ(xt-1|xt) 即计算 xt-1 = 1/√αt (xt - βt/√1-¯αt ϵθ(xt, t)) + σtz，其中 z ∼ N(0, I) [E12]。3.4 节发现训练变分界的一个变体对样本质量有益且更易实现，该简化目标 (14) 丢弃了 Eq. (12) 中的加权，是一种加权变分界，与标准变分界强调的重建方面不同 [E13]；这些项训练网络去噪极少量噪声的数据，因此对它们降权有益，使网络能聚焦于更大 t 项上更困难的去噪任务 [E14]。\n\n- [E7] We assume that image data consists of integers in {0, 1, . . . , 255} scaled linearly to [-1, 1].（Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页））\n- [E8] This ensures that the neural network reverse process operates on consistently scaled inputs starting from the standard normal prior p(xT ).（Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页））\n- [E9] To obtain discrete log likelihoods, we set the last term of the reverse process to an independent discrete decoder derived from the Gaussian N(x0;（Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页））\n- [E10] µθ(x1, 1), σ2 1 I): where D is the data dimensionality and the i superscript indicates extraction of one coordinate. (It would be straightforward to instead incorporate a more powerful decoder like a conditional autoregressive model, but we leave that to future work.) Similar to the discretized continuous distributions used in VAE decoders and autoregressive models [34, 52], our choice here ensures that the variational bound is a lossless codelength of discrete data, without need of adding noise to the data or incorporating the Jacobian of the scaling operation into the log likelihood.（Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页））\n- [E11] However, we can expand Eq. (8) further by reparameterizing Eq. (4) as xt(x0, ϵ) = √ ¯αtx0 + √1 - ¯αtϵ for ϵ ∼ N(0, I) and applying the forward process posterior formula (7): where ϵθ is a function approximator intended to predict ϵ from xt.（Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页））\n- [E12] To sample xt-1 ∼ pθ(xt-1|xt) is to compute xt-1 = 1 √αt (xt - βt √1-¯αt ϵθ(xt, t)) +σtz, where z ∼ N(0, I).（Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页））\n- [E13] However, we found it beneficial to sample quality (and simpler to implement) to train on the following variant of the variational bound: Since our simplified objective (14) discards the weighting in Eq. (12), it is a weighted variational bound that emphasizes different aspects of reconstruction compared to the standard variational bound [18, 22].（Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 4-5 页））\n- [E14] These terms train the network to denoise data with very small amounts of noise, so it is beneficial to down-weight them so that the network can focus on more difficult denoising tasks at larger t terms.（Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 4-5 页））\n\n## 实验与结果\n> 实验方面，无条件模型取得 FID 分数 3.17，样本质量优于文献中大多数模型，包括类条件模型 [E15]。表 1 报告 CIFAR10 结果，NLL 以 bits/dim 度量 [E16]，其中 Lsimple 对应 9.46±0.11 与 3.17 [E17]。消融显示，通过将参数化对角 Σθ(xt) 纳入变分界来学习反向过程方差会导致训练不稳定且样本质量差于固定方差 [E18]。4.4 节插值实验中，使用 q 作为随机编码器在潜空间对源图像 x0, x′0 ∼ q(x0) 插值：取 xt, x′t ∼ q(xt|x0)，再通过反向过程将线性插值潜变量 ¯xt = (1 - λ)x0 + λx′0 解码为图像空间 ¯x0 ∼ p(x0|¯xt) [E19]；对不同 λ 固定噪声以使 xt 和 x′t 保持不变 [E20]。图 8（右）展示原始 CelebA-HQ 256 × 256 图像（t = 500）的插值与重建 [E21]；反向过程产生高质量重建和合理的插值，姿态、肤色、发型、表情和背景等属性平滑变化，但眼镜不变化 [E22]。\n\n- [E15] With our FID score of 3.17, our unconditional model achieves better sample quality than most models in the literature, including class conditional models.（Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页））\n- [E16] Table 1: CIFAR10 results. NLL measured in bits/dim.（Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 5 页））\n- [E17] (Lsimple) 9.46±0.11 3.17（Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 5 页））\n- [E18] We also see that learning reverse process variances (by incorporating a parameterized diagonal Σθ(xt) into the variational bound) leads to unstable training and poorer sample quality compared to fixed variances.（Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页））\n- [E19] We can interpolate source images x0, x′0 ∼ q(x0) in latent space using q as a stochastic encoder, xt, x′t ∼ q(xt|x0), then decoding the linearly interpolated latent ¯xt = (1 - λ)x0 + λx′0 into image space by the reverse process, ¯x0 ∼ p(x0|¯xt).（Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页））\n- [E20] We fixed the noise for different values of λ so xt and x′t remain the same.（Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页））\n- [E21] 8 (right) shows interpolations and reconstructions of original CelebA-HQ 256 × 256 images (t = 500).（Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页））\n- [E22] The reverse process produces high-quality reconstructions, and plausible interpolations that smoothly vary attributes such as pose, skin tone, hairstyle, expression and background, but not eyewear.（Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页））\n\n## 局限与未来工作\n> 作者在结论中总结已展示扩散模型的高质量图像样本，并发现扩散模型与马尔可夫链训练的变分推断、去噪分数匹配与退火朗之万动力学（以及扩展的能量模型）、自回归模型和渐进有损压缩之间的联系 [E23]。证据中作者承认的限制包括：3.3 节指出可改用更强的解码器如条件自回归模型但留待未来工作 [E10]；4.2 节消融显示学习反向过程方差导致训练不稳定且样本质量差于固定方差 [E18]。\n\n- [E23] We have presented high quality image samples using diffusion models, and we have found connections among diffusion models and variational inference for training Markov chains, denoising score matching and annealed Langevin dynamics (and energy-based models by extension), autoregressive models, and progressive lossy compression.（Denoising Diffusion Probabilistic Models - 6 Conclusion（第 9 页））\n\n## 关键术语\n- NCSN、VAE、FID、CIFAR10、NLL",
+        "trace": [
+          {
+            "action": "prefill",
+            "sections": [
+              "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+              "a8c5d8c82b677e4324460abc053254b4_paper_sec_21"
+            ]
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s7"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1125,
+            "chars_total": 4235
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s8"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1062,
+            "chars_total": 5225
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s15"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 950,
+            "chars_total": 6117
+          },
+          {
+            "action": "tool",
+            "step": 1,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s20"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 380,
+            "chars_total": 6432
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s6"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 2071,
+            "chars_total": 8432
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s9"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 966,
+            "chars_total": 9346
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s10"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 637,
+            "chars_total": 9924
+          },
+          {
+            "action": "tool",
+            "step": 2,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s13"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 833,
+            "chars_total": 10648
+          },
+          {
+            "action": "tool",
+            "step": 3,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s17"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 617,
+            "chars_total": 11212
+          },
+          {
+            "action": "tool",
+            "step": 3,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s21",
+              "limit": 2000
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 2067,
+            "chars_total": 13212
+          },
+          {
+            "action": "tool",
+            "step": 3,
+            "tool": "list_elements",
+            "args": {},
+            "why": "",
+            "repeated": false,
+            "chars": 2943,
+            "chars_total": 13212
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_table",
+            "args": {
+              "element_id": "t2"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 515,
+            "chars_total": 13667
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_table",
+            "args": {
+              "element_id": "t3"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 603,
+            "chars_total": 14210
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_table",
+            "args": {
+              "element_id": "t4"
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 729,
+            "chars_total": 14879
+          },
+          {
+            "action": "tool",
+            "step": 4,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s20",
+              "offset": 0,
+              "limit": 400
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 380,
+            "chars_total": 15194
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s7",
+              "offset": 0,
+              "limit": 1200
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1125,
+            "chars_total": 16229
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s8",
+              "offset": 0,
+              "limit": 1200
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 1062,
+            "chars_total": 17219
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s15",
+              "offset": 0,
+              "limit": 1000
+            },
+            "why": "",
+            "repeated": false,
+            "chars": 950,
+            "chars_total": 18111
+          },
+          {
+            "action": "tool",
+            "step": 5,
+            "tool": "read_section",
+            "args": {
+              "section_id": "s20",
+              "offset": 0,
+              "limit": 400
+            },
+            "why": "",
+            "repeated": true,
+            "chars": 395,
+            "chars_total": 18111
+          },
+          {
+            "action": "final",
+            "step": 6
+          },
+          {
+            "action": "verify_quotes",
+            "verified": 23,
+            "corrected": 3,
+            "unverified": 0,
+            "rejected": 0,
+            "declared_missing": [],
+            "failed_samples": []
+          }
+        ],
+        "coverage": {
+          "contributions": 6,
+          "method": 8,
+          "experiments": 8,
+          "limitations": 1
+        },
+        "coverage_ratio": 1.0,
+        "evidence_count": 23,
+        "missing_notes": [],
+        "citations": [
+          "Denoising Diffusion Probabilistic Models - 1 Introduction（第 1-2 页）",
+          "Denoising Diffusion Probabilistic Models - C Discussion on related work（第 15 页）",
+          "Denoising Diffusion Probabilistic Models - 3.3 Data scaling, reverse process decoder, and L0（第 4 页）",
+          "Denoising Diffusion Probabilistic Models - 3.2 Reverse process and L1:T-1（第 3-4 页）",
+          "Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 4-5 页）",
+          "Denoising Diffusion Probabilistic Models - 4.1 Sample quality（第 5 页）",
+          "Denoising Diffusion Probabilistic Models - 3.4 Simplified training objective（第 5 页）",
+          "Denoising Diffusion Probabilistic Models - 4.2 Reverse process parameterization and training objective ablation（第 6 页）",
+          "Denoising Diffusion Probabilistic Models - 4.4 Interpolation（第 8 页）",
+          "Denoising Diffusion Probabilistic Models - 6 Conclusion（第 9 页）"
+        ],
+        "status": "complete",
+        "sections_read": [
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_12",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_14",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_16",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_19",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_20",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_21",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_6",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_8",
+          "a8c5d8c82b677e4324460abc053254b4_paper_sec_9"
+        ],
+        "budget": {
+          "max_sections": 23,
+          "sections_read": 12,
+          "remaining": 11889,
+          "steps": 6,
+          "max_steps": 22
+        },
+        "tables": [
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5_elem_2",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_5",
+            "section_title": "3.2 Reverse process and L1:T-1",
+            "page": 4,
+            "text": "1: repeat 2: x0 ∼ q(x0) 3: t ∼ Uniform({1, . . . , T}) 4: ϵ ∼N(0, I) 5: Take gradient descent step on ∇θ ∥∥ϵ - ϵθ(√ ¯αtx0 + √1 - ¯αtϵ, t)∥∥2 6: until converged, Algorithm 2 Sampling = 1: xT ∼N(0, I) 2: for t = T, . . . , 1 do 3: z ∼N(0, I) if t > 1, else z = 0 4: xt-1 = 1 √αt (xt - 1-αt √1-¯αt ϵθ(xt, t)) + σtz 5: end for 6: return x0 Equation (10) reveals that µθ must predict 1 √αt (xt - βt √1-¯αt ϵ) given xt. Since xt is available as input to the model, we may choose the parameterization"
+          },
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7_elem_1",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective",
+            "page": 5,
+            "text": "Table 1: CIFAR10 results. NLL measured in bits/dim. EBM [11].JEM [17] BigGAN [3] StyleGAN2 + ADA (v1) [29].Unconditional..Diffusion (original) [53].Gated PixelCNN [59] Sparse Transformer [7]..PixelIQN [43].EBM [11].NCSNv2 [56].NCSN [55].SNGAN [39].SNGAN-DDLS [4].StyleGAN2 + ADA (v1) [29].Ours fixed isotropic Σ).Ours...(Lsimple)....(L,... IS..8.30.8.76 9.22 10.06....4.60..5.29.6.78..8.87±0.12.8.22±0.05.9.09±0.10.9.74± 0.05....9.46±0.11.......7.67±0.13."
+          },
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7_elem_2",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective",
+            "page": 5,
+            "text": "FID..37.9.38.4 14.73 2.67....65.93..49.46.38.2.31.75.25.32.21.7.15.42.3.26..3.17.....13.51..... NLL Test (Train) Table 2:..tive ablation..train and range scores..Objective.5.40.≤ 3.03 ˜µ prediction.(2.90) 2.80 L, learned L, fixed..‖˜µ - ˜µθ..ϵ prediction.L, learned.L, fixed.ϵθ‖2.‖˜ϵ -..3.75 (3.72).≤...≤..3.70..(3.69).. Model.Conditional.......................... Model.Unconditional CIFAR10 reverse parameterization and training.Blank entries were unstable to.generated poor samples with out-of- IS.FID..(baseline).diagonal Σ 7.28±0.10 23.69"
+          },
+          {
+            "element_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7_elem_3",
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective",
+            "page": 5,
+            "text": "isotropic Σ 13.22.8.06±0.09.‖2 - -..(ours).diagonal Σ - -.isotropic Σ 7.67±0.13 13.51.(Lsimple) 9.46±0.11 3.17............ where t is uniform between 1 and T. The t = 1 case corresponds to L0 with the integral in the discrete decoder definition (13) approximated by the Gaussian probability density function times the bin width, ignoring σ2 1 and edge effects. The t > 1 cases correspond to an unweighted version of Eq. (12), analogous to the loss weighting used by the NCSN denoising score matching model [55]. (LT does not appear because the forward process variances βt are fixed.) Algorithm 1 displays the complete training procedure with this simplified objective."
+          }
+        ],
+        "images": [
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p001_01.png",
+            "caption": "",
+            "page": 1,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_0",
+            "section_title": "Denoising Diffusion Probabilistic Models"
+          },
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p002_02.png",
+            "caption": "",
+            "page": 2,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_1",
+            "section_title": "1 Introduction"
+          },
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p006_03.png",
+            "caption": "Figure 3: LSUN Church samples. FID=7.89",
+            "page": 6,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_7",
+            "section_title": "3.4 Simplified training objective"
+          },
+          {
+            "url": "/api/kb/figures/a8c5d8c82b677e4324460abc053254b4/p006_04.png",
+            "caption": "",
+            "page": 6,
+            "section_id": "a8c5d8c82b677e4324460abc053254b4_paper_sec_10",
+            "section_title": "Algorithm 3 Sending x0"
+          }
+        ],
+        "review": "四个模块均已有 2 条以上可引用证据；3.3 数据缩放与 L0、3.4 Lsimple、4.4 插值、附录 A 推导均已按用户点名写入。局限来自 3.3 未来工作、4.4 眼镜失败情形与结论未来工作，未读 D Samples 不影响结论。"
+      }
+    }
+  ]
+}

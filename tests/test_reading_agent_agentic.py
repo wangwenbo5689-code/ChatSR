@@ -663,7 +663,7 @@ class ShortIdTests(unittest.TestCase):
 class EmptyModuleGateTests(unittest.TestCase):
     """没有 limitation 标题章节时，空模块也必须补证据或在 missing 里声明。"""
 
-    def _check(self, missing):
+    def _check(self, missing, method_claim="门控"):
         retriever = FakeRetriever()
         reader = DocumentReader(retriever, DOC_A)
         session = _ReadingSession(reader, char_budget=30000, max_steps=5)
@@ -679,7 +679,7 @@ class EmptyModuleGateTests(unittest.TestCase):
                 },
                 {
                     "category": "method",
-                    "claim": "门控",
+                    "claim": method_claim,
                     "quotes": [{"section_id": "s_method", "text": sentence}],
                 },
                 {
@@ -706,6 +706,12 @@ class EmptyModuleGateTests(unittest.TestCase):
     def test_declared_empty_module_passes(self):
         kind, feedback = self._check(["limitations"])
         self.assertEqual((kind, feedback), ("", ""))
+
+    def test_limitation_claim_filed_under_other_module_is_rejected(self):
+        kind, feedback = self._check(["limitations"], method_claim="更强的解码器作者留作未来工作")
+        self.assertEqual(kind, "coverage")
+        self.assertIn("limitations", feedback)
+        self.assertIn("留作未来工作", feedback)
 
 
 class RetryTests(unittest.TestCase):

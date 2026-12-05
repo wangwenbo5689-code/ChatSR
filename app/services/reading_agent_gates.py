@@ -127,6 +127,19 @@ SECTION_CONTENT_CHECKS = (
     },
 )
 
+# 其他模块的 claim 里出现这些词，说明写的其实是局限/未来工作，应归入 limitations。
+LIMITATION_CLAIM_MARKERS = (
+    "局限",
+    "未来工作",
+    "不足",
+    "未能",
+    "不稳定",
+    "失败情形",
+    "留作",
+    "缺点",
+    "缺陷",
+)
+
 
 def formula_tokens(text: str) -> set[str]:
     return {match.group(0).replace(" ", "").lower() for match in _FORMULA_TOKEN_RE.finditer(text)}
@@ -240,6 +253,7 @@ def final_feedback(
     bad_quotes: list[str] = []
     failed_by_section: dict[str, list[str]] = {}
     category_counts: dict[str, int] = {}
+    other_claims: list[str] = []
     section_claims: dict[str, list[str]] = {}
     section_texts: dict[str, list[str]] = {}
     section_titles = {
@@ -250,6 +264,8 @@ def final_feedback(
             continue
         category = str(entry.get("category") or "").strip()
         claim = _clean_text(entry.get("claim"))
+        if category != "limitations" and claim:
+            other_claims.append(claim)
         quotes = entry.get("quotes")
         if isinstance(quotes, dict):
             quotes = [quotes]
@@ -445,6 +461,11 @@ def final_feedback(
         )
     sparse: list[str] = []
     read_but_empty: list[str] = []
+    misplaced_limitation_claims = [
+        claim
+        for claim in other_claims
+        if any(marker in claim for marker in LIMITATION_CLAIM_MARKERS)
+    ]
     declared = payload.get("missing")
     declared = (
         {str(item).strip().lower() for item in declared} if isinstance(declared, list) else set()
@@ -489,6 +510,14 @@ def final_feedback(
             "以下模块的相关章节已经读过，但 final 中没有一条证据："
             + "、".join(read_but_empty)
             + "。请回到这些章节找逐字原句补上；若原文确实没有该方面表述，才在 missing 里说明。",
+        )
+    # 模型常把局限/未来工作写成方法或实验的要点，再把 limitations 声明为 missing。
+    if not category_counts.get("limitations", 0) and misplaced_limitation_claims:
+        return (
+            "coverage",
+            "limitations 模块没有证据，但其他模块里有描述局限、失败情形或未来工作的要点"
+            f"（如“{misplaced_limitation_claims[0][:40]}…”）。这类要点应写进 limitations 并附原句，"
+            "不要留在方法/实验模块，也不要把 limitations 声明为 missing。",
         )
     # 没有标题含 limitation 的章节时上面的检查不会触发：空模块必须补证据或明确声明 missing。
     undeclared = [
