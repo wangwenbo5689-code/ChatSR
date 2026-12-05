@@ -1,0 +1,82 @@
+[
+  {
+    "key": "ddpm",
+    "doc_id": "a8c5d8c82b677e4324460abc053254b4",
+    "paper": "Denoising Diffusion Probabilistic Models",
+    "type": "方法类·长论文",
+    "questions": [
+      {"id": "ddpm_general", "kind": "general", "question": "按标准精读处理这篇论文"},
+      {"id": "ddpm_pointed", "kind": "pointed", "question": "重点讲清 3.3 的数据缩放与 L0、3.4 的 Lsimple、4.4 的插值实验和附录 A 的推导公式"}
+    ]
+  },
+  {
+    "key": "attention",
+    "doc_id": "18e1b007a1dab45b30cc861ba2dfda25",
+    "paper": "Attention Is All You Need",
+    "type": "方法类·中等",
+    "questions": [
+      {"id": "attention_general", "kind": "general", "question": "这篇论文的核心贡献和实验结论是什么？"},
+      {"id": "attention_pointed", "kind": "pointed", "question": "讲清 3.2.2 的多头注意力公式、表 2 的机器翻译结果和 6.1 的 BLEU 结果"}
+    ]
+  },
+  {
+    "key": "resnet",
+    "doc_id": "8a28f319b812178591ef5e7c476c27db",
+    "paper": "Deep Residual Learning for Image Recognition",
+    "type": "方法类·中等",
+    "questions": [
+      {"id": "resnet_general", "kind": "general", "question": "按标准精读处理这篇论文"},
+      {"id": "resnet_pointed", "kind": "pointed", "question": "讲清 3.1 的恒等映射公式、3.2 的捷径连接设计和表 3 的 ImageNet 结果"}
+    ]
+  },
+  {
+    "key": "bert",
+    "doc_id": "eb00ee1cacec4cdc5fdb41beff58f944",
+    "paper": "BERT: Pre-training of Deep Bidirectional Transformers",
+    "type": "方法类·中等",
+    "questions": [
+      {"id": "bert_general", "kind": "general", "question": "这篇论文的核心贡献和实验结论是什么？"},
+      {"id": "bert_pointed", "kind": "pointed", "question": "讲清 3.1 的预训练任务 MLM 与 NSP、4.1 的 GLUE 结果和附录 A 的消融实验"}
+    ]
+  },
+  {
+    "key": "gpt3",
+    "doc_id": "f1798481561d9495486bc007180aa998",
+    "paper": "Language Models are Few-Shot Learners",
+    "type": "方法类·超长",
+    "questions": [
+      {"id": "gpt3_general", "kind": "general", "question": "按标准精读处理，侧重模型规模、训练数据与规模定律"},
+      {"id": "gpt3_pointed", "kind": "pointed", "question": "讲清 2.1 的模型规模设置、2.4 的 few-shot 评估方式和 3.1 的语言建模结果"}
+    ]
+  },
+  {
+    "key": "cot",
+    "doc_id": "bb5cb052621074b4426998fcfeee100b",
+    "paper": "Chain-of-Thought Prompting Elicits Reasoning",
+    "type": "实证类·中等",
+    "questions": [
+      {"id": "cot_general", "kind": "general", "question": "这篇论文的核心贡献和实验结论是什么？"},
+      {"id": "cot_pointed", "kind": "pointed", "question": "讲清 3.3 的消融实验、3.4 的稳健性分析和附录 A.2 的提示工程作用"}
+    ]
+  },
+  {
+    "key": "ragsurvey",
+    "doc_id": "16df9323f053c7755ecefb25c2b7a771",
+    "paper": "Retrieval-Augmented Generation for Large Language Models: A Survey",
+    "type": "综述类·中等",
+    "questions": [
+      {"id": "ragsurvey_general", "kind": "general", "question": "按综述精读：讲清分类体系、各阶段的代表方法和未来方向"},
+      {"id": "ragsurvey_pointed", "kind": "pointed", "question": "讲清第 III 节的检索阶段、第 VI 节的评估基准和第 VII 节的挑战与未来方向"}
+    ]
+  },
+  {
+    "key": "react",
+    "doc_id": "7fb2c7e66b7b7785d3971b44469f04f9",
+    "paper": "ReAct: Synergizing Reasoning and Acting",
+    "type": "方法类·中等",
+    "questions": [
+      {"id": "react_general", "kind": "general", "question": "按标准精读处理这篇论文"},
+      {"id": "react_pointed", "kind": "pointed", "question": "讲清 2 的 ReAct 轨迹格式、3.3 的 HotpotQA 结果和附录 C 的提示设计"}
+    ]
+  }
+]

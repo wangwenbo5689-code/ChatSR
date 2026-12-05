@@ -1,6 +1,5 @@
 """P2 科研 Agent 路由：精读与多文献对比。"""
 
-
 from fastapi import APIRouter, HTTPException, Request
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -26,6 +25,7 @@ class ReadingRequest(BaseModel):
         "auto",
         description="agent 引擎模式：auto = 短论文全文、长论文章节循环；full = 强制全文；tool = 强制工具循环",
     )
+    use_cache: bool = Field(True, description="是否读写结果缓存；评测与回归时关闭")
 
 
 class ComparisonRequest(BaseModel):
@@ -69,7 +69,11 @@ def run_reading_agent(request: Request, payload: ReadingRequest):
     llm = getattr(model, "llm", None) if payload.summarize else None
     fallback_reason = ""
     if payload.engine == "agent" and llm is not None:
-        cached = reading_result_cache.get(payload.doc_id, payload.question, payload.mode)
+        cached = (
+            reading_result_cache.get(payload.doc_id, payload.question, payload.mode)
+            if payload.use_cache
+            else None
+        )
         if cached is not None:
             return cached
         try:
@@ -80,7 +84,8 @@ def run_reading_agent(request: Request, payload: ReadingRequest):
                 max_chars_per_section=payload.max_chars_per_section,
                 mode=payload.mode,
             )
-            reading_result_cache.put(payload.doc_id, payload.question, payload.mode, result)
+            if payload.use_cache:
+                reading_result_cache.put(payload.doc_id, payload.question, payload.mode, result)
             return result
         except ValueError as exc:
             logger.warning(f"工具循环精读未完成，回退经典流水线：{exc}")
