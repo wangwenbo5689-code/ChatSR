@@ -5,7 +5,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from app.services.reading_agent import DocumentReader
+from app.services.reading_agent import DocumentReader, split_sentences
 from app.services.reading_agent_agentic import AgenticReadingAgent, _ReadingSession
 from app.services.reading_agent_gates import _section_label, requested_targets
 from tests._agent_fixtures import DOC_A, DOC_D, FakeRetriever, build_numbered_document
@@ -658,6 +658,186 @@ class ShortIdTests(unittest.TestCase):
             ),
         )
         self.assertIsNone(session.resolve_quote_ref("s99#1"))
+
+
+class ReadingMemoryTests(unittest.TestCase):
+    """同一文献换问题再问：带入此前抽到的摘录，点名小节仍要求读正文。"""
+
+    def setUp(self):
+        import app.services.reading_agent_agentic as module
+        from app.services.reading_cache import ReadingMemoryCache
+
+        self.module = module
+        self._original = module.reading_memory_cache
+        module.reading_memory_cache = ReadingMemoryCache()
+        self.cache = module.reading_memory_cache
+        self.retriever = FakeRetriever()
+
+    def tearDown(self):
+        self.module.reading_memory_cache = self._original
+
+    DOC_META = {
+        "title": "GraphMamba",
+        "year": "2024",
+        "section_count": 5,
+        "chunk_count": 10,
+        "table_count": 1,
+        "image_count": 0,
+    }
+
+    def test_seed_brings_quotes_but_not_pointed_sections(self):
+        reader = DocumentReader(self.retriever, DOC_A)
+        first = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        first.read_section("s3")
+        first.read_section("s4")
+        self.cache.put(DOC_A, first)
+
+        follow = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        seeded = follow.seed_memory(self.cache.get(DOC_A))
+        self.assertEqual(seeded, ["s3", "s4"])
+        self.assertTrue(follow.is_read("s_method"))
+        self.assertNotIn("s_method", follow.ledger)
+        self.assertIsNotNone(follow.resolve_quote_ref("s3#1"))
+        self.assertIn(
+            "[s3#1]", follow.state_card(question="", steps_left=3, doc_meta=self.DOC_META)
+        )
+
+        numbered = FakeRetriever(build_numbered_document())
+        reader_d = DocumentReader(numbered, DOC_D)
+        first_d = _ReadingSession(reader_d, char_budget=30000, max_steps=5)
+        for section in reader_d.sections:
+            first_d.read_section(section["section_id"])
+        self.cache.put(DOC_D, first_d)
+        pointed = _ReadingSession(reader_d, char_budget=30000, max_steps=5)
+        pointed.question = "重点讲 3.2 的 shortcut"
+        seeded = pointed.seed_memory(self.cache.get(DOC_D))
+        # 点名式追问只带摘要/引言/结论；这篇没有这三节，于是什么都不带。
+        self.assertEqual(seeded, [])
+        self.assertFalse(pointed.is_read("s_32"))
+        self.assertIsNone(pointed.resolve_quote_ref("s2#1"))
+
+    def test_follow_up_cites_inherited_quotes_without_rereading(self):
+        reader = DocumentReader(self.retriever, DOC_A)
+        by_title = {
+            key: next(s for s in reader.sections if key in s["section_title"].lower())
+            for key in ("introduction", "method", "experiment", "limitation")
+        }
+        notes = []
+        for category, key in (
+            ("contributions", "introduction"),
+            ("method", "method"),
+            ("experiments", "experiment"),
+            ("limitations", "limitation"),
+        ):
+            section = by_title[key]
+            sentence = next(unit for unit in split_sentences(section["text"]) if len(unit) >= 12)
+            quotes = [{"section_id": section["section_id"], "text": sentence}]
+            if category == "contributions":
+                method_sentence = next(
+                    unit for unit in split_sentences(by_title["method"]["text"]) if len(unit) >= 12
+                )
+                quotes.append(
+                    {"section_id": by_title["method"]["section_id"], "text": method_sentence}
+                )
+            notes.append({"category": category, "claim": f"{category} 要点", "quotes": quotes})
+        first_llm = ScriptedLLM(
+            [
+                _json(
+                    {
+                        "tools": [
+                            {"tool": "read_section", "args": {"section_id": f"s{index}"}}
+                            for index in (2, 3, 4, 5)
+                        ]
+                    }
+                ),
+                _json({"final": {"notes": notes, "missing": []}}),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        first = AgenticReadingAgent(self.retriever, first_llm, max_steps=3).run(DOC_A, mode="tool")
+        self.assertGreaterEqual(first["evidence_count"], 4)
+
+        follow_llm = ScriptedLLM(
+            [
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {"category": "method", "claim": "门控", "quotes": ["s3#1"]},
+                                {"category": "method", "claim": "目标", "quotes": ["s3#2"]},
+                                {
+                                    "category": "experiments",
+                                    "claim": "数据集",
+                                    "quotes": ["s4#1"],
+                                },
+                            ],
+                            "missing": ["contributions", "limitations"],
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        second = AgenticReadingAgent(self.retriever, follow_llm, max_steps=3).run(
+            DOC_A, mode="tool"
+        )
+        self.assertIn("memory_seed", [item["action"] for item in second["trace"]])
+        self.assertEqual(second["budget"]["steps"], 1)
+        self.assertEqual(second["sections_read"], [])
+        method_id = by_title["method"]["section_id"]
+        self.assertEqual(second["notes"]["method"][0]["section_id"], method_id)
+        self.assertEqual(
+            second["notes"]["method"][0]["text"],
+            self.cache.get(DOC_A)["evidence_bank"][method_id][0],
+        )
+
+    def test_disabled_memory_reads_from_scratch(self):
+        first = _ReadingSession(
+            DocumentReader(self.retriever, DOC_A), char_budget=30000, max_steps=5
+        )
+        first.read_section("s3")
+        self.cache.put(DOC_A, first)
+        llm = ScriptedLLM([FINAL_TWO_QUOTES, SUMMARY_PAYLOAD])
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=1, reuse_memory=False).run(
+            DOC_A, mode="tool"
+        )
+        self.assertNotIn("memory_seed", [item["action"] for item in result["trace"]])
+
+
+class MisattributedQuoteTests(unittest.TestCase):
+    """引文真实存在但不来自声称的章节：不能算作用户点名的小节已取证。"""
+
+    def test_quote_from_other_section_does_not_count_for_requested_target(self):
+        reader = DocumentReader(FakeRetriever(build_numbered_document()), DOC_D)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        session.ledger["s_31"] = 200
+        session.question = "重点讲 3.1 的 residual"
+        payload = {
+            "notes": [
+                {
+                    "category": "method",
+                    "claim": "残差块",
+                    "quotes": [
+                        {
+                            "section_id": "s_31",
+                            "text": "Shortcut connections perform identity mapping.",
+                        }
+                    ],
+                },
+                {
+                    "category": "experiments",
+                    "claim": "ImageNet",
+                    "quotes": [
+                        {"section_id": "s_41", "text": "We evaluate top-1 accuracy on ImageNet."},
+                        {"section_id": "s_42", "text": "We report error rates on CIFAR-10."},
+                    ],
+                },
+            ],
+            "missing": ["contributions", "limitations"],
+        }
+        kind, feedback = AgenticReadingAgent._final_feedback(payload, reader, session)
+        self.assertEqual(kind, "requested")
+        self.assertIn("3.1", feedback)
 
 
 class EmptyModuleGateTests(unittest.TestCase):

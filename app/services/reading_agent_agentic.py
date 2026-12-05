@@ -85,6 +85,7 @@ from app.services.reading_agent_prompts import (
     TOOL_GUIDE as TOOL_GUIDE,
 )
 from app.services.reading_agent_session import _ReadingSession
+from app.services.reading_cache import reading_memory_cache
 
 
 class AgenticReadingAgent:
@@ -97,11 +98,14 @@ class AgenticReadingAgent:
         *,
         max_steps: int = MAX_STEPS,
         on_progress: Callable[[str], None] | None = None,
+        reuse_memory: bool = True,
     ):
         self.retriever = retriever
         self.llm = llm
         self.max_steps = max_steps
         self.on_progress = on_progress
+        # 同一文献换问题再问时，是否带入此前精读抽到的摘录。
+        self.reuse_memory = reuse_memory
 
     # ---- 主循环 --------------------------------------------------------
     def run(
@@ -135,6 +139,26 @@ class AgenticReadingAgent:
             if result is not None:
                 return result
             logger.info("短文档全文模式未产出可核验结论，回退章节工具循环")
+        if self.reuse_memory:
+            seeded = session.seed_memory(reading_memory_cache.get(doc_id))
+            if seeded:
+                self._emit_progress(f"沿用此前精读的 {len(seeded)} 节摘录，只补读缺口")
+                session.trace.append({"action": "memory_seed", "sections": seeded})
+        try:
+            return self._run_tool_loop(reader, session, focus, intent, doc_meta, art)
+        finally:
+            # 无论结论是否被接受，这次读到的原文摘录对同一文献的后续追问都有用。
+            reading_memory_cache.put(doc_id, session)
+
+    def _run_tool_loop(
+        self,
+        reader: DocumentReader,
+        session: _ReadingSession,
+        focus: str,
+        intent: str,
+        doc_meta: dict[str, Any],
+        art: dict[str, Any],
+    ) -> dict[str, Any]:
         prefilled = session.prefill_skeleton()
         if prefilled:
             self._emit_progress("已预读摘要与结论，正在梳理论文结构")

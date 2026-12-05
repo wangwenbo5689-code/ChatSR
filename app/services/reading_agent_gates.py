@@ -300,8 +300,11 @@ def final_feedback(
                     failed_by_section.setdefault(section_id, []).append(f"“{text[:30]}”")
             else:
                 locatable += 1
-                if section_id:
-                    verified_sections.add(section_id)
+                # 引文真实存在、但不在模型声称的章节里（常见于附录与正文重复的推导）：
+                # 只能给实际所在的章节记功，否则“附录已取证”会被错判为满足。
+                actual = str(located.get("section_id") or section_id)
+                if actual:
+                    verified_sections.add(actual)
     if total_quotes and locatable == 0:
         return (
             "quote",
@@ -336,7 +339,7 @@ def final_feedback(
                     + "。不需要重读这一节：直接从状态卡里该节的原文摘录逐字复制一条"
                     "能支撑结论的句子替换它。",
                 )
-            if any(section["section_id"] in session.ledger for section in targets):
+            if any(session.is_read(section["section_id"]) for section in targets):
                 return (
                     "requested",
                     f"用户点名要 {group['label']}，你已经读过 {display}，"
@@ -477,7 +480,7 @@ def final_feedback(
             section
             for section in reader.sections
             if not section["is_noise_section"]
-            and section["section_id"] not in session.ledger
+            and not session.is_read(section["section_id"])
             and any(hint in str(section["section_title"]).lower() for hint in hints)
         ]
         if candidates:
@@ -492,7 +495,7 @@ def final_feedback(
             continue
         if any(
             not section["is_noise_section"]
-            and section["section_id"] in session.ledger
+            and session.is_read(section["section_id"])
             and any(hint in str(section["section_title"]).lower() for hint in hints)
             for section in reader.sections
         ):

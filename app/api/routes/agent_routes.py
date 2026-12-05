@@ -26,6 +26,9 @@ class ReadingRequest(BaseModel):
         description="agent 引擎模式：auto = 短论文全文、长论文章节循环；full = 强制全文；tool = 强制工具循环",
     )
     use_cache: bool = Field(True, description="是否读写结果缓存；评测与回归时关闭")
+    reuse_memory: bool = Field(
+        True, description="是否带入同一文献此前精读抽到的摘录（追问时省去重读）；评测时关闭"
+    )
 
 
 class ComparisonRequest(BaseModel):
@@ -77,7 +80,7 @@ def run_reading_agent(request: Request, payload: ReadingRequest):
         if cached is not None:
             return cached
         try:
-            result = AgenticReadingAgent(retriever, llm).run(
+            result = AgenticReadingAgent(retriever, llm, reuse_memory=payload.reuse_memory).run(
                 payload.doc_id,
                 focus=payload.focus,
                 question=payload.question,

@@ -60,6 +60,71 @@ class _ReadingSession:
             f"t{index}": element_id for index, element_id in enumerate(self._table_by_id, 1)
         }
         self._element_to_alias = {value: key for key, value in self._alias_to_element.items()}
+        # 由阅读记忆带入摘录、本次没有真正读过的章节：可以引用，但不计入已读。
+        self.inherited: set[str] = set()
+
+    # ---- 阅读记忆 -------------------------------------------------------
+    def seed_memory(self, memory: dict[str, Any] | None) -> list[str]:
+        """把同一文献此前精读抽到的摘录灌进会话，返回因此可直接引用的章节编号。
+
+        用户这次点名了小节/附录时，只带摘要、引言、结论三节的摘录：点名式追问本来
+        只需读那一节，带入全篇摘录只会把状态卡撑大、把模型带偏。
+        """
+        if not isinstance(memory, dict):
+            return []
+        groups = requested_targets(self.question or "", self.reader)
+        if groups:
+            skeleton_ids = {
+                section["section_id"]
+                for section in self.reader.sections
+                if not section["is_noise_section"]
+                and any(
+                    key in str(section["section_title"]).lower()
+                    for keys in SKELETON_SECTION_KEYS
+                    for key in keys
+                )
+            }
+            allowed = skeleton_ids
+        else:
+            allowed = None
+        bank = {
+            section_id: [str(quote) for quote in quotes]
+            for section_id, quotes in (memory.get("evidence_bank") or {}).items()
+            if isinstance(quotes, list) and quotes and (allowed is None or section_id in allowed)
+        }
+        if not bank:
+            return []
+        self.evidence_bank.update(bank)
+        for section_id in bank:
+            self.section_digest.setdefault(
+                section_id, str((memory.get("section_digest") or {}).get(section_id) or "")
+            )
+        self.section_digest = {key: value for key, value in self.section_digest.items() if value}
+        self.table_bank.update(
+            {
+                element_id: str(chunk)
+                for element_id, chunk in (memory.get("table_bank") or {}).items()
+                if chunk
+            }
+        )
+        self.tables_read.update(str(item) for item in memory.get("tables_read") or [])
+        self.table_sections.update(str(item) for item in memory.get("table_sections") or [])
+        for kind in ("eq", "table"):
+            self.refs_seen[kind].update(
+                str(item) for item in (memory.get("refs_seen") or {}).get(kind) or []
+            )
+        self.inherited = set(bank) - set(self.ledger)
+        return sorted(
+            (self.section_alias(section_id) for section_id in self.inherited),
+            key=lambda alias: (len(alias), alias),
+        )
+
+    def is_read(self, section_id: str) -> bool:
+        """本次读过，或阅读记忆里已有该节摘录。"""
+        return section_id in self.ledger or section_id in self.inherited
+
+    def forget_inherited(self, section_id: str) -> None:
+        self.inherited.discard(section_id)
 
     # ---- 编号映射 -------------------------------------------------------
     def section_alias(self, section_id: str) -> str:
@@ -153,6 +218,7 @@ class _ReadingSession:
         key = section["section_id"]
         self.ledger[key] = self.ledger.get(key, 0) + len(chunk)
         self._remember(section, chunk)
+        self.inherited.discard(section["section_id"])
         if offset >= total:
             alias = self.section_alias(section["section_id"])
             return f"[{alias}] 已读到末尾（全文 {total} 字）。"
@@ -320,17 +386,55 @@ class _ReadingSession:
             if "conclusion" in keys:
                 matches.reverse()
             section = next(
-                (item for item in matches if item["section_id"] not in self.ledger), None
+                (item for item in matches if item["section_id"] not in self.evidence_bank), None
             )
             if section is None:
                 continue
             self.read_section(section["section_id"], 0, SKELETON_READ_LIMIT)
             read_ids.append(section["section_id"])
-        self.prefilled = read_ids
+        self.prefilled = list(read_ids)
+        # 阅读记忆里已有摘要/结论摘录时不再重读，但仍视为骨架已就位。
+        for section in sections:
+            if section["section_id"] in self.inherited and any(
+                key in str(section["section_title"]).lower()
+                for keys in SKELETON_SECTION_KEYS
+                for key in keys
+            ):
+                read_ids.append(section["section_id"])
         self.last_result = ""
         return read_ids
 
     # ---- 状态卡 --------------------------------------------------------
+    @staticmethod
+    def _question_terms(question: str) -> set[str]:
+        text = str(question or "").lower()
+        terms = set(re.findall(r"[a-z][a-z0-9\-]{1,}", text))
+        for run in re.findall(r"[\u4e00-\u9fff]+", text):
+            terms.update(run[index : index + 2] for index in range(max(len(run) - 1, 1)))
+        return terms
+
+    def _ordered_bank(self, question: str) -> dict[str, list[str]]:
+        """摘录按与问题的相关度排序（相同则按章节顺序），相关章节才不会被 8k 字上限挤掉。"""
+        terms = self._question_terms(question)
+        if not terms:
+            return self.evidence_bank
+        scored: list[tuple[int, int, str, list[str]]] = []
+        for section_id, quotes in self.evidence_bank.items():
+            section = self._resolve_section(section_id) or {}
+            haystack = " ".join(
+                [
+                    str(section.get("section_title", "")),
+                    self.section_digest.get(section_id, ""),
+                    *quotes,
+                ]
+            ).lower()
+            hits = sum(1 for term in terms if term in haystack)
+            alias = self.section_alias(section_id)
+            order = int(alias[1:]) if alias[1:].isdigit() else 10**6
+            scored.append((-hits, order, section_id, quotes))
+        scored.sort(key=lambda item: (item[0], item[1]))
+        return {section_id: quotes for _, _, section_id, quotes in scored}
+
     def state_card(self, *, question: str, steps_left: int, doc_meta: dict[str, Any]) -> str:
         read_bits = []
         for section_id, chars in self.ledger.items():
@@ -340,13 +444,16 @@ class _ReadingSession:
                 f"{section.get('section_title', section_id)}（{chars} 字）"
             )
         read_line = "；".join(read_bits) if read_bits else "尚未读取任何章节"
+        if self.inherited:
+            inherited = "、".join(self.section_alias(section_id) for section_id in self.inherited)
+            read_line += f"；此前精读留有摘录（可直接引用，不足再读）：{inherited}"
         gap_bits = []
         if steps_left > 1:
             requested_unread = [
                 f"{_section_label(section)} {section['section_title']}"
                 for group in requested_targets(self.question or "", self.reader)
                 for section in group["sections"]
-                if not section["is_noise_section"] and section["section_id"] not in self.ledger
+                if not section["is_noise_section"] and not self.is_read(section["section_id"])
             ]
             if requested_unread:
                 gap_bits.append("用户点名、尚未读：" + "、".join(requested_unread[:4]))
@@ -367,7 +474,7 @@ class _ReadingSession:
                     f"{section.get('section_number', '')} {section['section_title']}"
                     for section in self.reader.sections
                     if not section["is_noise_section"]
-                    and section["section_id"] not in self.ledger
+                    and not self.is_read(section["section_id"])
                     and any(key in str(section["section_title"]).lower() for key in keywords)
                 ]
                 if unread:
@@ -386,7 +493,7 @@ class _ReadingSession:
                 if not target_ids:
                     continue
                 if any(
-                    target in self.ledger or target in self.table_sections for target in target_ids
+                    self.is_read(target) or target in self.table_sections for target in target_ids
                 ):
                     continue
                 target = self._resolve_section(next(iter(target_ids))) or {}
@@ -417,7 +524,7 @@ class _ReadingSession:
         recent = "\n".join(self.recent[-5:]) if self.recent else "（暂无）"
         bank_lines = []
         bank_chars = 0
-        for section_id, quotes in self.evidence_bank.items():
+        for section_id, quotes in self._ordered_bank(question).items():
             section = self._resolve_section(section_id) or {}
             bank_lines.append(
                 f"- {self.section_alias(section_id)} | {section.get('section_number', '')} "

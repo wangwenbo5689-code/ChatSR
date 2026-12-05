@@ -115,6 +115,16 @@ def evaluate(result: dict, question: str, elapsed: float) -> dict:
         "steps": int(budget.get("steps") or 0),
         "max_steps": int(budget.get("max_steps") or 0),
         "sections_read": len(result.get("sections_read") or []),
+        "seeded_sections": len(
+            next(
+                (
+                    item.get("sections") or []
+                    for item in trace
+                    if item.get("action") == "memory_seed"
+                ),
+                [],
+            )
+        ),
         "chars_read": 30000 - int(budget.get("remaining") or 0) if "remaining" in budget else 0,
         "evidence": int(result.get("evidence_count") or 0),
         "coverage_ratio": float(result.get("coverage_ratio") or 0),
@@ -135,7 +145,9 @@ def evaluate(result: dict, question: str, elapsed: float) -> dict:
     }
 
 
-def run_case(doc_id: str, question: str, mode: str, timeout: int) -> tuple[dict | None, float, str]:
+def run_case(
+    doc_id: str, question: str, mode: str, timeout: int, reuse_memory: bool = False
+) -> tuple[dict | None, float, str]:
     body = json.dumps(
         {
             "doc_id": doc_id,
@@ -144,6 +156,7 @@ def run_case(doc_id: str, question: str, mode: str, timeout: int) -> tuple[dict 
             "engine": "agent",
             "mode": mode,
             "use_cache": False,
+            "reuse_memory": reuse_memory,
         }
     ).encode("utf-8")
     request = urllib.request.Request(
@@ -252,6 +265,11 @@ def main() -> int:
     )
     parser.add_argument("--mode", default="auto", help="agent 模式（auto/full/tool）")
     parser.add_argument("--timeout", type=int, default=600, help="单用例超时（秒）")
+    parser.add_argument(
+        "--memory",
+        action="store_true",
+        help="允许带入同一文献此前精读的摘录（追问场景）；默认关闭，按冷启动评测",
+    )
     args = parser.parse_args()
 
     papers = json.loads(CASES.read_text(encoding="utf-8"))
@@ -273,7 +291,7 @@ def main() -> int:
                 continue
             print(f"[{len(cases) + 1}] {item['id']} …", end="", flush=True)
             result, elapsed, error = run_case(
-                paper["doc_id"], item["question"], args.mode, args.timeout
+                paper["doc_id"], item["question"], args.mode, args.timeout, args.memory
             )
             metrics = evaluate(result, item["question"], elapsed) if result else None
             cases.append(
