@@ -2,9 +2,12 @@
 
 import json
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from app.services.reading_agent import DocumentReader
 from app.services.reading_agent_agentic import AgenticReadingAgent, _ReadingSession
+from app.services.reading_agent_gates import _section_label, requested_targets
 from tests._agent_fixtures import DOC_A, DOC_D, FakeRetriever, build_numbered_document
 
 
@@ -409,6 +412,320 @@ class AgenticReadingTests(unittest.TestCase):
         self.assertEqual(result["mode"], "full")
         self.assertEqual(result["trace"][0]["action"], "full_text")
         self.assertEqual(result["evidence_count"], 2)
+
+
+class RecordingLLM(ScriptedLLM):
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.cards = []
+
+    def invoke(self, messages):
+        self.cards.append(messages[-1].content)
+        return super().invoke(messages)
+
+
+FINAL_TWO_QUOTES = _json(
+    {
+        "final": {
+            "notes": [
+                {
+                    "category": "method",
+                    "claim": "选择性状态空间编码器与图感知门控",
+                    "quotes": [
+                        {
+                            "section_id": "s_method",
+                            "text": "We use a selective state-space encoder "
+                            "with a graph-aware gating module.",
+                        }
+                    ],
+                },
+                {
+                    "category": "experiments",
+                    "claim": "Cora 84.6，优于 GCN",
+                    "quotes": [
+                        {
+                            "section_id": "s_exp",
+                            "text": "GraphMamba achieves 84.6 accuracy on Cora, "
+                            "which outperforms GCN.",
+                        }
+                    ],
+                },
+            ],
+            "missing": ["contributions", "limitations"],
+        }
+    }
+)
+
+
+class MultiToolTurnTests(unittest.TestCase):
+    def setUp(self):
+        self.retriever = FakeRetriever()
+
+    def test_one_turn_executes_every_call_and_counts_as_one_step(self):
+        llm = ScriptedLLM(
+            [
+                _json(
+                    {
+                        "tools": [
+                            {"tool": "list_sections", "args": {}, "why": "看结构"},
+                            {
+                                "tool": "read_section",
+                                "args": {"section_id": "s_method"},
+                                "why": "读方法",
+                            },
+                            {
+                                "tool": "read_section",
+                                "args": {"section_id": "s_exp"},
+                                "why": "读实验",
+                            },
+                        ],
+                        "why": "结构与两个核心章节一起读",
+                    }
+                ),
+                FINAL_TWO_QUOTES,
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        progress = []
+        result = AgenticReadingAgent(
+            self.retriever, llm, max_steps=2, on_progress=progress.append
+        ).run(DOC_A, mode="tool")
+
+        tools = [step for step in result["trace"] if step["action"] == "tool"]
+        self.assertEqual(
+            [step["tool"] for step in tools], ["list_sections", "read_section", "read_section"]
+        )
+        self.assertEqual({step["step"] for step in tools}, {1})
+        self.assertEqual(result["budget"]["steps"], 2)
+        self.assertEqual(result["evidence_count"], 2)
+        self.assertTrue(any(text.startswith("正在精读") for text in progress))
+
+    def test_parse_calls_keeps_legacy_shape_and_caps_batch(self):
+        legacy = AgenticReadingAgent._parse_calls({"tool": "search", "args": {"keyword": "loss"}})
+        self.assertEqual([call["tool"] for call in legacy], ["search"])
+        self.assertEqual(legacy[0]["args"], {"keyword": "loss"})
+
+        batch = {"tools": [{"tool": "search", "args": {}} for _ in range(10)]}
+        self.assertEqual(len(AgenticReadingAgent._parse_calls(batch)), 4)
+        unknown = AgenticReadingAgent._parse_calls({"nonsense": True})
+        self.assertEqual(unknown, [{"tool": "", "args": {}, "why": ""}])
+
+
+class SkeletonPrefillTests(unittest.TestCase):
+    def setUp(self):
+        self.retriever = FakeRetriever()
+
+    def test_skeleton_sections_are_read_before_the_first_model_turn(self):
+        llm = RecordingLLM([FINAL_TWO_QUOTES, SUMMARY_PAYLOAD])
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=1).run(DOC_A, mode="tool")
+
+        prefill = next(step for step in result["trace"] if step["action"] == "prefill")
+        self.assertEqual(prefill["sections"], ["s_abstract", "s_intro"])
+        first_card = llm.cards[0]
+        self.assertIn("0 Abstract", first_card)
+        self.assertIn("1 Introduction", first_card)
+        self.assertIn("We propose GraphMamba", first_card)
+        self.assertEqual(result["budget"]["steps"], 1)
+
+    def test_full_text_mode_skips_prefill(self):
+        llm = ScriptedLLM([FINAL_TWO_QUOTES, SUMMARY_PAYLOAD])
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=1).run(DOC_A, mode="auto")
+        self.assertEqual(result["mode"], "full")
+        self.assertNotIn("prefill", [step["action"] for step in result["trace"]])
+
+
+class AppendixTargetTests(unittest.TestCase):
+    """附录标题常只有 “A.1 …” 而不含 appendix 一词，要按结构识别。"""
+
+    @staticmethod
+    def _reader(titles):
+        sections = [
+            {
+                "section_id": f"s_{index}",
+                "section_title": title,
+                "section_number": str(index + 1),
+                "is_noise_section": False,
+            }
+            for index, title in enumerate(titles)
+        ]
+        return SimpleNamespace(sections=sections)
+
+    def test_letter_labels_after_last_numbered_section_are_appendix(self):
+        reader = self._reader(
+            [
+                "Paper",
+                "1 Introduction",
+                "6 Conclusion",
+                "A.1 Illustration",
+                "A.2 Procedure",
+                "B Details",
+            ]
+        )
+        targets = requested_targets("讲清 3.1 和附录 A 的推导", reader)
+        appendix = next(group for group in targets if group["kind"] == "appendix")
+        self.assertEqual([s["section_id"] for s in appendix["sections"]], ["s_3", "s_4", "s_5"])
+
+    def test_letter_title_without_numbered_sections_is_not_appendix(self):
+        reader = self._reader(["Paper", "I. INTRODUCTION", "II. OVERVIEW", "V. AUGMENTATION"])
+        self.assertEqual(requested_targets("讲清附录", reader), [])
+
+    def test_label_keeps_letter_sub_numbers_and_strips_roman_dot(self):
+        label = lambda title: _section_label({"section_title": title, "section_number": "9"})  # noqa: E731
+        self.assertEqual(label("A.2 Pre-training Procedure"), "A.2")
+        self.assertEqual(label("III. RETRIEVAL"), "III")
+        self.assertEqual(label("3.1. Residual Learning"), "3.1")
+        self.assertEqual(label("Attention Is All You Need"), "9")
+
+
+class ShortIdTests(unittest.TestCase):
+    """模型只用短编号 s1…/t1… 和摘录引用号 s3#1；落盘仍是完整 id。"""
+
+    def setUp(self):
+        self.retriever = FakeRetriever()
+
+    def test_alias_ids_and_quote_refs_resolve_to_full_ids(self):
+        llm = ScriptedLLM(
+            [
+                _json({"tools": [{"tool": "read_section", "args": {"section_id": "s3"}}]}),
+                _json(
+                    {
+                        "final": {
+                            "notes": [
+                                {
+                                    "category": "method",
+                                    "claim": "选择性状态空间编码器",
+                                    "quotes": ["s3#1"],
+                                },
+                                {
+                                    "category": "method",
+                                    "claim": "训练目标",
+                                    "quotes": [{"q": "s3#2"}],
+                                },
+                                {
+                                    "category": "experiments",
+                                    "claim": "Cora 84.6",
+                                    "quotes": [
+                                        {
+                                            "section_id": "s4",
+                                            "text": "GraphMamba achieves 84.6 accuracy on Cora, which outperforms GCN.",
+                                        }
+                                    ],
+                                },
+                            ],
+                            "missing": [],
+                        }
+                    }
+                ),
+                SUMMARY_PAYLOAD,
+            ]
+        )
+        result = AgenticReadingAgent(self.retriever, llm, max_steps=2).run(DOC_A, mode="tool")
+        reader = DocumentReader(self.retriever, DOC_A)
+        section_text = {s["section_id"]: s["text"] for s in reader.sections}
+        method = [
+            note
+            for values in result["notes"].values()
+            for note in values
+            if note["section_id"] == "s_method"
+        ]
+        self.assertEqual(len(method), 2)
+        for note in method:
+            self.assertIn(note["text"], section_text["s_method"])
+        self.assertEqual(result["notes"]["experiments"][0]["section_id"], "s_exp")
+        self.assertEqual(result["evidence_count"], 3)
+
+    def test_card_and_tools_show_short_ids(self):
+        reader = DocumentReader(self.retriever, DOC_A)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        listing = session.list_sections()
+        self.assertIn("- s3 | 3 3 Method", listing)
+        self.assertNotIn("s_method", listing)
+        result = session.read_section("s3")
+        self.assertTrue(result.startswith("[s3 3"))
+        self.assertIn("s_method", session.ledger)
+        self.assertIn(
+            "[s3#1]",
+            session.state_card(
+                question="",
+                steps_left=3,
+                doc_meta={
+                    "title": "T",
+                    "section_count": 4,
+                    "chunk_count": 4,
+                    "table_count": 0,
+                    "image_count": 0,
+                },
+            ),
+        )
+        self.assertIsNone(session.resolve_quote_ref("s99#1"))
+
+
+class EmptyModuleGateTests(unittest.TestCase):
+    """没有 limitation 标题章节时，空模块也必须补证据或在 missing 里声明。"""
+
+    def _check(self, missing):
+        retriever = FakeRetriever()
+        reader = DocumentReader(retriever, DOC_A)
+        session = _ReadingSession(reader, char_budget=30000, max_steps=5)
+        for section in reader.sections:
+            session.ledger[section["section_id"]] = len(section["text"])
+        sentence = "We use a selective state-space encoder with a graph-aware gating module."
+        payload = {
+            "notes": [
+                {
+                    "category": "contributions",
+                    "claim": "编码器",
+                    "quotes": [{"section_id": "s_method", "text": sentence}],
+                },
+                {
+                    "category": "method",
+                    "claim": "门控",
+                    "quotes": [{"section_id": "s_method", "text": sentence}],
+                },
+                {
+                    "category": "experiments",
+                    "claim": "Cora 84.6",
+                    "quotes": [
+                        {
+                            "section_id": "s_exp",
+                            "text": "GraphMamba achieves 84.6 accuracy on Cora, which outperforms GCN.",
+                        }
+                    ],
+                },
+            ],
+            "missing": missing,
+        }
+        return AgenticReadingAgent._final_feedback(payload, reader, session)
+
+    def test_undeclared_empty_module_is_rejected(self):
+        kind, feedback = self._check([])
+        self.assertEqual(kind, "coverage")
+        self.assertIn("局限", feedback)
+        self.assertIn("missing", feedback)
+
+    def test_declared_empty_module_passes(self):
+        kind, feedback = self._check(["limitations"])
+        self.assertEqual((kind, feedback), ("", ""))
+
+
+class RetryTests(unittest.TestCase):
+    def test_single_llm_failure_retries_same_step(self):
+        class FlakyLLM(ScriptedLLM):
+            def __init__(self, responses):
+                super().__init__(responses)
+                self.failed = False
+
+            def invoke(self, messages):
+                if not self.failed:
+                    self.failed = True
+                    raise RuntimeError("Connection reset")
+                return super().invoke(messages)
+
+        llm = FlakyLLM([FINAL_TWO_QUOTES, SUMMARY_PAYLOAD])
+        with patch("app.services.reading_agent_agentic.time.sleep"):
+            result = AgenticReadingAgent(FakeRetriever(), llm, max_steps=1).run(DOC_A, mode="tool")
+        self.assertEqual(result["evidence_count"], 2)
+        self.assertEqual(result["budget"]["steps"], 1)
 
 
 if __name__ == "__main__":

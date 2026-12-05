@@ -7,7 +7,15 @@ from typing import Any
 
 from app.services.reading_agent import DocumentReader, _clean_text, split_sentences
 from app.services.reading_agent_gates import _extract_refs, _norm, _section_label, requested_targets
-from app.services.reading_agent_prompts import READ_LIMIT, STATE_TEMPLATE
+from app.services.reading_agent_prompts import (
+    READ_LIMIT,
+    SKELETON_READ_LIMIT,
+    SKELETON_SECTION_KEYS,
+    STATE_TEMPLATE,
+)
+
+# 每节留存在证据库里的原句上限；状态卡按 [s12#n] 编号供模型直接引用。
+BANK_PER_SECTION = 6
 
 
 class _ReadingSession:
@@ -32,6 +40,7 @@ class _ReadingSession:
         self.table_sections: set[str] = set()
         self.refs_seen: dict[str, set[str]] = {"eq": set(), "table": set()}
         self.question = ""
+        self.prefilled: list[str] = []
         self._call_signatures: list[str] = []
         self._table_by_id = {
             element["element_id"]: element
@@ -39,6 +48,46 @@ class _ReadingSession:
             if element.get("element_type") == "table"
         }
         self.ref_index = self._build_ref_index()
+        # 模型只看到短编号：章节 s1…sN、表格 t1…tM；落盘与对外结果仍是完整哈希 id。
+        self._alias_to_id = {
+            f"s{index}": section["section_id"]
+            for index, section in enumerate(
+                (s for s in reader.sections if not s["is_noise_section"]), 1
+            )
+        }
+        self._id_to_alias = {value: key for key, value in self._alias_to_id.items()}
+        self._alias_to_element = {
+            f"t{index}": element_id for index, element_id in enumerate(self._table_by_id, 1)
+        }
+        self._element_to_alias = {value: key for key, value in self._alias_to_element.items()}
+
+    # ---- 编号映射 -------------------------------------------------------
+    def section_alias(self, section_id: str) -> str:
+        return self._id_to_alias.get(str(section_id or "").strip(), str(section_id or ""))
+
+    def element_alias(self, element_id: str) -> str:
+        return self._element_to_alias.get(str(element_id or "").strip(), str(element_id or ""))
+
+    def resolve_id(self, value: str) -> str:
+        """短编号 → 完整 section_id；其他写法原样返回，完整 id 仍然可用。"""
+        wanted = str(value or "").strip()
+        return self._alias_to_id.get(wanted, wanted)
+
+    def resolve_element(self, value: str) -> str:
+        wanted = str(value or "").strip()
+        return self._alias_to_element.get(wanted, wanted)
+
+    def resolve_quote_ref(self, ref: str) -> tuple[str, str] | None:
+        """``s12#2`` → (完整 section_id, 原句)；引用号不存在时返回 None。"""
+        match = re.fullmatch(r"(s\d+)\s*#\s*(\d{1,2})", str(ref or "").strip().lower())
+        if not match:
+            return None
+        section_id = self._alias_to_id.get(match.group(1))
+        bank = self.evidence_bank.get(section_id or "") or []
+        index = int(match.group(2)) - 1
+        if not 0 <= index < len(bank):
+            return None
+        return section_id, bank[index]
 
     def _build_ref_index(self) -> dict[str, dict[str, set[str]]]:
         """建立 Eq./Table 编号到章节的索引，用来检查 final 是否引用了未读定义。"""
@@ -61,7 +110,7 @@ class _ReadingSession:
             if section["is_noise_section"]:
                 continue
             lines.append(
-                f"- {section['section_id']} | {section['section_number']} "
+                f"- {self.section_alias(section['section_id'])} | {section['section_number']} "
                 f"{section['section_title']} | 第 {section['page_start']}-{section['page_end']} 页"
                 f" | {len(section['text'])} 字 | 表 {sum(1 for e in self._table_by_id.values() if e['section_id'] == section['section_id'])}"
                 f" 图 {len(section['images'])}"
@@ -69,7 +118,7 @@ class _ReadingSession:
         return f"共 {len(lines)} 个正文章节：\n" + "\n".join(lines)
 
     def _resolve_section(self, section_id: str) -> dict[str, Any] | None:
-        wanted = str(section_id or "").strip()
+        wanted = self.resolve_id(section_id)
         section = self.reader.find_section(wanted) if wanted else None
         if section is not None:
             return section
@@ -87,13 +136,13 @@ class _ReadingSession:
         section = self._resolve_section(section_id)
         if section is None:
             valid = "、".join(
-                f"{s['section_id']}({s['section_title']})"
+                f"{self.section_alias(s['section_id'])}({s['section_title']})"
                 for s in self.reader.sections
                 if not s["is_noise_section"]
             )
             return (
-                f"错误：section_id 不存在（{section_id}）。可用 id：{valid[:600]}。"
-                "只能使用章节清单里的 section_id。"
+                f"错误：section_id 不存在（{section_id}）。可用编号：{valid[:600]}。"
+                "只能使用章节清单里的编号（如 s12）。"
             )
         text = section["text"]
         total = len(text)
@@ -101,12 +150,15 @@ class _ReadingSession:
         limit = max(200, min(int(limit or READ_LIMIT), 2400))
         chunk = text[offset : offset + limit]
         self.chars_read += len(chunk)
-        self.ledger[section_id] = self.ledger.get(section_id, 0) + len(chunk)
+        key = section["section_id"]
+        self.ledger[key] = self.ledger.get(key, 0) + len(chunk)
         self._remember(section, chunk)
         if offset >= total:
-            return f"[{section_id}] 已读到末尾（全文 {total} 字）。"
+            alias = self.section_alias(section["section_id"])
+            return f"[{alias}] 已读到末尾（全文 {total} 字）。"
         header = (
-            f"[{section_id} {section['section_number']} {section['section_title']}"
+            f"[{self.section_alias(section['section_id'])} {section['section_number']} "
+            f"{section['section_title']}"
             f" | 第 {section['page_start']}-{section['page_end']} 页"
             f" | 本次 {offset}-{offset + len(chunk)} / 共 {total} 字]"
         )
@@ -133,17 +185,19 @@ class _ReadingSession:
             if not unit:
                 continue
             math_hits = len(re.findall(r"[=<>αβγμσ∇√^_0-9]", unit))
-            scored.append((math_hits * 2 + min(len(unit), 200), unit))
+            # 证据库同时是引用号的来源：整段长行降权，优先留可作引文的原句。
+            score = math_hits * 2 + min(len(unit), 200) - (150 if len(unit) > 400 else 0)
+            scored.append((score, unit))
         scored.sort(key=lambda item: item[0], reverse=True)
         bank = self.evidence_bank.setdefault(section["section_id"], [])
         for _, unit in scored:
             if unit in bank:
                 continue
             bank.append(unit)
-            if len(bank) >= 4:
+            if len(bank) >= BANK_PER_SECTION:
                 break
-        if len(bank) > 4:
-            del bank[4:]
+        if len(bank) > BANK_PER_SECTION:
+            del bank[BANK_PER_SECTION:]
         digest_pool = [unit for unit in bank if 30 <= len(unit) <= 240] or bank
         if digest_pool:
             keywords = (
@@ -182,7 +236,7 @@ class _ReadingSession:
                     continue
                 seen.add(key)
                 matches.append(
-                    f"- [{section['section_id']} | {section['section_number']}"
+                    f"- [{self.section_alias(section['section_id'])} | {section['section_number']}"
                     f" {section['section_title']} | 第 {section['page_start']} 页] {sentence[:240]}"
                 )
                 if len(matches) >= max(1, min(int(limit or 8), 12)):
@@ -199,7 +253,7 @@ class _ReadingSession:
             ]
             if table_hits:
                 lines = [
-                    f"- [表格 {element['element_id']} | {element['section_title']}"
+                    f"- [表格 {self.element_alias(element['element_id'])} | {element['section_title']}"
                     f" | 第 {element['page']} 页] {element['text'][:160]}…"
                     for element in table_hits[:4]
                 ]
@@ -215,7 +269,7 @@ class _ReadingSession:
         for element in self.reader.elements:
             if element.get("element_type") == "table":
                 lines.append(
-                    f"- [表格] {element['element_id']} | {element['section_title']}"
+                    f"- [表格] {self.element_alias(element['element_id'])} | {element['section_title']}"
                     f" | 第 {element['page']} 页 | {len(element['text'])} 字"
                 )
         for section in self.reader.sections:
@@ -230,7 +284,7 @@ class _ReadingSession:
         return "\n".join(lines)
 
     def read_table(self, element_id: str, limit: int = 1200) -> str:
-        element = self._table_by_id.get(str(element_id or "").strip())
+        element = self._table_by_id.get(self.resolve_element(element_id))
         if element is None:
             return f"错误：element_id 不存在（{element_id}）。请先调用 list_elements。"
         text = element["text"]
@@ -243,9 +297,38 @@ class _ReadingSession:
         if section is not None:
             self.table_sections.add(section["section_id"])
         return (
-            f"[表格 {element['element_id']} | {element['section_title']}"
+            f"[表格 {self.element_alias(element['element_id'])} | {element['section_title']}"
             f" | 第 {element['page']} 页 | {len(text)} 字]\n{chunk}"
         )
+
+    # ---- 骨架预读 -------------------------------------------------------
+    def prefill_skeleton(self) -> list[str]:
+        """第 0 步由代码读摘要 / 引言 / 结论的开头，灌进证据库与速览。
+
+        这三节几乎每篇都有、几乎每次都要读；交给模型决策只是多花两三轮，
+        预读后模型从第 1 轮起就带着骨架去补方法与实验。计入字符预算。
+        """
+        sections = [section for section in self.reader.sections if not section["is_noise_section"]]
+        read_ids: list[str] = []
+        for keys in SKELETON_SECTION_KEYS:
+            # 摘要/引言取第一处；结论取最后一处，避免命中正文中间的 discussion。
+            matches = [
+                item
+                for item in sections
+                if any(key in str(item["section_title"]).lower() for key in keys)
+            ]
+            if "conclusion" in keys:
+                matches.reverse()
+            section = next(
+                (item for item in matches if item["section_id"] not in self.ledger), None
+            )
+            if section is None:
+                continue
+            self.read_section(section["section_id"], 0, SKELETON_READ_LIMIT)
+            read_ids.append(section["section_id"])
+        self.prefilled = read_ids
+        self.last_result = ""
+        return read_ids
 
     # ---- 状态卡 --------------------------------------------------------
     def state_card(self, *, question: str, steps_left: int, doc_meta: dict[str, Any]) -> str:
@@ -253,8 +336,8 @@ class _ReadingSession:
         for section_id, chars in self.ledger.items():
             section = self._resolve_section(section_id) or {}
             read_bits.append(
-                f"{section.get('section_number', '')} {section.get('section_title', section_id)}"
-                f"（{chars} 字）"
+                f"{self.section_alias(section_id)} {section.get('section_number', '')} "
+                f"{section.get('section_title', section_id)}（{chars} 字）"
             )
         read_line = "；".join(read_bits) if read_bits else "尚未读取任何章节"
         gap_bits = []
@@ -327,7 +410,7 @@ class _ReadingSession:
                 if element["section_id"] == section["section_id"]
             )
             outline_lines.append(
-                f"- {section['section_id']} | {section['section_title']}"
+                f"- {self.section_alias(section['section_id'])} | {section['section_title']}"
                 f" | 第 {section['page_start']}-{section['page_end']} 页"
                 f" | {len(section['text'])} 字 | 表{tables} 图{len(section['images'])}"
             )
@@ -337,18 +420,19 @@ class _ReadingSession:
         for section_id, quotes in self.evidence_bank.items():
             section = self._resolve_section(section_id) or {}
             bank_lines.append(
-                f"- {section_id} | {section.get('section_number', '')} "
+                f"- {self.section_alias(section_id)} | {section.get('section_number', '')} "
                 f"{section.get('section_title', '')}"
             )
-            for quote in quotes:
+            for number, quote in enumerate(quotes, 1):
                 if bank_chars + len(quote) > 8000:
                     break
-                bank_lines.append(f"  · {quote}")
+                ref = f"{self.section_alias(section_id)}#{number}"
+                bank_lines.append(f"  · [{ref}] {quote}")
                 bank_chars += len(quote)
             if bank_chars >= 8000:
                 break
         evidence_block = (
-            "已读原文摘录（可直接从下面逐字复制 quote.text，不要改写公式；不足再读）：\n"
+            "已读原文摘录（final 的 quotes 可直接写引用号，如 s12#2；也仍可逐字复制原句；不足再读）：\n"
             + "\n".join(bank_lines)
             + "\n"
             if bank_lines
@@ -358,7 +442,7 @@ class _ReadingSession:
         for element_id, chunk in self.table_bank.items():
             element = self._table_by_id.get(element_id) or {}
             table_lines.append(
-                f"- {element_id} | {element.get('section_title', '')} "
+                f"- {self.element_alias(element_id)} | {element.get('section_title', '')} "
                 f"| 第 {element.get('page', '')} 页: {chunk[:500]}"
             )
         table_block = (
@@ -372,7 +456,7 @@ class _ReadingSession:
         for section_id, digest in self.section_digest.items():
             section = self._resolve_section(section_id) or {}
             digest_lines.append(
-                f"- {section_id} | {_section_label(section)} "
+                f"- {self.section_alias(section_id)} | {_section_label(section)} "
                 f"{section.get('section_title', '')}: {digest}"
             )
         digest_block = (

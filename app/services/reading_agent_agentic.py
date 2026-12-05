@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -69,7 +70,9 @@ from app.services.reading_agent_prompts import (  # noqa: F401 - 转发导出，
     FULL_TEXT_MAX_CHARS,
     FULL_TEXT_MAX_SECTIONS,
     FULL_TEXT_SYSTEM_PROMPT,
+    MAX_CALLS_PER_STEP,
     MAX_CHARS,
+    MAX_LLM_RETRIES,
     MAX_NOTES_PER_CATEGORY,
     MAX_STEPS,
     READ_LIMIT,
@@ -127,14 +130,19 @@ class AgenticReadingAgent:
         session.question = intent
         if self._full_text_eligible(reader, mode, intent):
             result = self._run_full_text(
-                reader, focus=focus, intent=intent, doc_meta=doc_meta, art=art
+                reader, session, focus=focus, intent=intent, doc_meta=doc_meta, art=art
             )
             if result is not None:
                 return result
             logger.info("短文档全文模式未产出可核验结论，回退章节工具循环")
+        prefilled = session.prefill_skeleton()
+        if prefilled:
+            self._emit_progress("已预读摘要与结论，正在梳理论文结构")
+            session.trace.append({"action": "prefill", "sections": prefilled})
         final_payload: dict[str, Any] | None = None
         step = 0
         soft_cap = self.max_steps
+        llm_errors = 0
         while True:
             step += 1
             if step > soft_cap:
@@ -153,8 +161,14 @@ class AgenticReadingAgent:
                 )
                 raw = _message_text(response)
             except Exception as exc:
-                logger.warning(f"工具循环精读调用失败（第 {step} 步）：{exc}")
-                break
+                # 单次网络 / 服务端错误不应让整次精读回退：退避后重跑同一轮。
+                llm_errors += 1
+                logger.warning(f"工具循环精读调用失败（第 {step} 步，第 {llm_errors} 次）：{exc}")
+                if llm_errors > MAX_LLM_RETRIES:
+                    break
+                time.sleep(1.5 * llm_errors)
+                step -= 1
+                continue
             payload = _parse_json_object(raw)
             if not isinstance(payload, dict):
                 logger.debug(f"精读第 {step} 步输出无法解析：{raw[:300]}")
@@ -166,6 +180,7 @@ class AgenticReadingAgent:
                 continue
 
             if isinstance(payload.get("final"), dict):
+                self._normalize_final(payload["final"], session)
                 kind, feedback = self._final_feedback(payload["final"], reader, session)
                 if feedback and session.chars_read < session.char_budget - 3000:
                     hard = kind in HARD_GATE_KINDS
@@ -192,41 +207,56 @@ class AgenticReadingAgent:
                 session.trace.append({"action": "final", "step": step})
                 break
 
-            tool = str(payload.get("tool") or "").strip()
-            args = payload.get("args") if isinstance(payload.get("args"), dict) else {}
-            self._report_progress(session, tool, args)
-            why = _clean_text(payload.get("why"))[:160]
-            signature = json.dumps({"tool": tool, "args": args}, sort_keys=True, ensure_ascii=False)
-            repeated = signature in session.cache
-            if repeated:
-                result = f"（重复调用，以下为上次结果）\n{session.cache[signature][:1200]}"
-            else:
-                result = self._call_tool(session, tool, args)
-                session.cache[signature] = result
-            logger.debug(f"精读第 {step} 步：{tool} {signature} why={why}")
-            session._call_signatures.append(signature)
-            session.last_result = result[:2400]
-            session.recent.append(
-                f"#{step} {tool} {json.dumps(args, ensure_ascii=False)[:80]}"
-                f" → {result.replace(chr(10), ' ')[:120]}"
-            )
-            session.trace.append(
-                {
-                    "action": "tool",
-                    "step": step,
-                    "tool": tool,
-                    "args": args,
-                    "why": why,
-                    "repeated": repeated,
-                    "chars": len(result),
-                    "chars_total": session.chars_read,
-                }
-            )
-            if repeated:
+            calls = self._parse_calls(payload)
+            whys = [call["why"] for call in calls if call["why"]]
+            why = " / ".join(dict.fromkeys(whys))[:160]
+            blocks: list[str] = []
+            names: list[str] = []
+            repeated_any = False
+            for call in calls:
+                tool, args = call["tool"], call["args"]
+                self._report_progress(session, tool, args)
+                signature = json.dumps(
+                    {"tool": tool, "args": args}, sort_keys=True, ensure_ascii=False
+                )
+                repeated = signature in session.cache
+                repeated_any = repeated_any or repeated
+                if repeated:
+                    text = f"（重复调用，以下为上次结果）\n{session.cache[signature][:1200]}"
+                else:
+                    text = self._call_tool(session, tool, args)
+                    session.cache[signature] = text
+                session._call_signatures.append(signature)
+                label = f"{tool} {json.dumps(args, ensure_ascii=False)}".strip()
+                names.append(label)
+                blocks.append(f"### {len(blocks)}. {label}\n{text}")
+                session.trace.append(
+                    {
+                        "action": "tool",
+                        "step": step,
+                        "tool": tool,
+                        "args": args,
+                        "why": call["why"],
+                        "repeated": repeated,
+                        "chars": len(text),
+                        "chars_total": session.chars_read,
+                    }
+                )
+                if session.chars_read >= session.char_budget:
+                    if len(calls) > len(blocks):
+                        blocks.append("（读取预算已用尽，本轮剩余调用未执行）")
+                    break
+            result = "\n\n".join(blocks)
+            logger.debug(f"精读第 {step} 步：{'; '.join(names)} why={why}")
+            # 一轮多个调用时结果按调用拼接；上限 8000 字，足以放下 4 个 2000 字的读取窗口。
+            session.last_result = result[:8000]
+            summary = "；".join(names)[:200]
+            session.recent.append(f"#{step} {summary} → {result.replace(chr(10), ' ')[:120]}")
+            if repeated_any:
                 session.invalid_steps = 0
-                session.last_result = (
-                    "（重复调用）同一章节同一窗口已读过，原文摘录已放在状态卡里，"
-                    "直接从那里复制引文；请改读未读章节，或立即提交 final。"
+                session.last_result += (
+                    "\n（重复调用）标注为重复的调用之前已读过，结果为上次内容，原文摘录已在状态卡里；"
+                    "请改读未读章节，或立即提交 final。"
                 )
             if session.chars_read >= session.char_budget:
                 session.last_result += "\n读取预算已用尽，必须提交 final。"
@@ -278,6 +308,7 @@ class AgenticReadingAgent:
     def _run_full_text(
         self,
         reader: DocumentReader,
+        session: _ReadingSession,
         *,
         focus: str,
         intent: str,
@@ -288,7 +319,7 @@ class AgenticReadingAgent:
         parts = []
         for section in sections:
             parts.append(
-                f"[{section['section_id']} | {_section_label(section)} "
+                f"[{session.section_alias(section['section_id'])} | {_section_label(section)} "
                 f"{section['section_title']} | 第 {section['page_start']}-{section['page_end']} 页]\n"
                 f"{section['text']}"
             )
@@ -310,6 +341,7 @@ class AgenticReadingAgent:
                 return None
             payload = _parse_json_object(raw)
             if isinstance(payload, dict) and isinstance(payload.get("final"), dict):
+                self._normalize_final(payload["final"], session)
                 notes, verification = self._verify_notes(reader, payload["final"])
                 if (
                     verification["verified"] > 0
@@ -407,7 +439,8 @@ class AgenticReadingAgent:
                 "max_sections": doc_meta["section_count"],
                 "sections_read": len(sections_read),
                 "remaining": max(0, char_budget - chars_read),
-                "steps": len(trace),
+                # 一轮可含多个工具调用，按出现过的不同 step 编号计轮数，而不是 trace 条数。
+                "steps": max(1, len({item.get("step") for item in trace if item.get("step")})),
                 "max_steps": self.max_steps,
             },
             "tables": art["tables"],
@@ -469,6 +502,60 @@ class AgenticReadingAgent:
     ) -> tuple[str, str]:
         """审计 final 的引文与覆盖；实现见 reading_agent_gates.final_feedback。"""
         return final_feedback(payload, reader, session)
+
+    @staticmethod
+    def _normalize_final(final: dict[str, Any], session: _ReadingSession) -> None:
+        """把 final 里的短编号 / 引用号换成完整 section_id 与原句。
+
+        ``"s12#2"``、``{"q": "s12#2"}`` 或 ``{"section_id": "s12", "text": ...}``；
+        闸门与引文校验只认完整形式。
+        """
+        notes = final.get("notes")
+        if not isinstance(notes, list):
+            return
+        for note in notes:
+            if not isinstance(note, dict):
+                continue
+            raw_quotes = note.get("quotes")
+            if isinstance(raw_quotes, (str, dict)):
+                raw_quotes = [raw_quotes]
+            resolved: list[dict[str, Any]] = []
+            for quote in raw_quotes if isinstance(raw_quotes, list) else []:
+                ref = quote
+                if isinstance(quote, dict):
+                    if "ref" not in quote and "q" not in quote:
+                        quote["section_id"] = session.resolve_id(quote.get("section_id"))
+                        resolved.append(quote)
+                        continue
+                    ref = quote.get("ref", quote.get("q"))
+                hit = session.resolve_quote_ref(str(ref or ""))
+                if hit is not None:
+                    resolved.append({"section_id": hit[0], "text": hit[1]})
+                else:
+                    resolved.append({"section_id": "", "text": f"[{ref}]"})
+            note["quotes"] = resolved
+
+    @staticmethod
+    def _parse_calls(payload: dict[str, Any]) -> list[dict[str, Any]]:
+        """一轮的工具调用列表：优先 ``tools`` 数组，兼容旧的 ``tool``/``args`` 单调用写法。"""
+        raw = payload.get("tools")
+        if isinstance(raw, dict):
+            raw = [raw]
+        if not isinstance(raw, list) or not raw:
+            raw = [{"tool": payload.get("tool"), "args": payload.get("args")}]
+        calls: list[dict[str, Any]] = []
+        for item in raw[:MAX_CALLS_PER_STEP]:
+            if not isinstance(item, dict):
+                continue
+            args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            calls.append(
+                {
+                    "tool": str(item.get("tool") or "").strip(),
+                    "args": args,
+                    "why": _clean_text(item.get("why"))[:160],
+                }
+            )
+        return calls or [{"tool": "", "args": {}, "why": ""}]
 
     # ---- 工具分派 ------------------------------------------------------
     def _call_tool(self, session: _ReadingSession, tool: str, args: dict[str, Any]) -> str:
