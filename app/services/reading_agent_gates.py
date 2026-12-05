@@ -22,13 +22,53 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "")).strip().lower()
 
 
+_LABEL_RE = re.compile(r"\s*([IVXLC]{1,5}\.?\b|[A-Za-z](?:\.\d+)*|\d+(?:\.\d+)*)\b")
+# 附录式标签：A / B.2 / D.3——字母开头，可带子编号。
+_APPENDIX_LABEL_RE = re.compile(r"^[A-Z](?:\.\d+)*$")
+
+
+def _title_label(section: dict[str, Any]) -> str:
+    """只看标题自带的编号；标题没有编号时返回空串，不回退到索引序号。"""
+    match = _LABEL_RE.match(str(section.get("section_title") or ""))
+    return match.group(1).rstrip(".") if match else ""
+
+
 def _section_label(section: dict[str, Any]) -> str:
-    """章节标题里的编号（3.4 / A）优先，其次才是索引自带的序号。"""
-    title = str(section.get("section_title") or "")
-    match = re.match(r"\s*([A-Za-z]|\d+(?:\.\d+)*)\b", title)
-    if match:
-        return match.group(1)
-    return str(section.get("section_number") or "").strip()
+    """章节标题里的编号（3.4 / A.1 / III）优先，其次才是索引自带的序号。"""
+    return _title_label(section) or str(section.get("section_number") or "").strip()
+
+
+def _is_numbered_label(label: str) -> bool:
+    return bool(re.match(r"^\d+(?:\.\d+)*$", label))
+
+
+def _appendix_sections(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """按结构找附录：标题含 appendix/附录，或字母标签且排在最后一个数字编号章节之后。
+
+    很多 PDF 抽出来的附录标题只有 “A Extended derivations” / “A.1 Illustration”，
+    不含 appendix 一词，只靠关键词会把整段附录漏掉。
+    """
+    candidates = [
+        section
+        for section in sections
+        if not section["is_noise_section"]
+        and any(key in str(section["section_title"]).lower() for key in APPENDIX_TITLE_KEYS)
+    ]
+    numbered_positions = [
+        index
+        for index, section in enumerate(sections)
+        if not section["is_noise_section"] and _is_numbered_label(_title_label(section))
+    ]
+    if not numbered_positions:
+        return candidates
+    last_numbered = max(numbered_positions)
+    seen = {section["section_id"] for section in candidates}
+    for index, section in enumerate(sections):
+        if index <= last_numbered or section["is_noise_section"]:
+            continue
+        if _APPENDIX_LABEL_RE.match(_title_label(section)) and section["section_id"] not in seen:
+            candidates.append(section)
+    return candidates
 
 
 def _mostly_covered(claim: str, text: str) -> bool:
@@ -110,12 +150,7 @@ def requested_targets(question: str, reader: DocumentReader) -> list[dict[str, A
             targets.append({"label": f"{number} 节", "sections": sections, "kind": "section"})
     wants_appendix = "附录" in text or "appendix" in text.lower()
     if wants_appendix:
-        appendix_sections = [
-            section
-            for section in reader.sections
-            if not section["is_noise_section"]
-            and any(key in str(section["section_title"]).lower() for key in APPENDIX_TITLE_KEYS)
-        ]
+        appendix_sections = _appendix_sections(reader.sections)
         if appendix_sections:
             targets.append(
                 {
@@ -410,6 +445,10 @@ def final_feedback(
         )
     sparse: list[str] = []
     read_but_empty: list[str] = []
+    declared = payload.get("missing")
+    declared = (
+        {str(item).strip().lower() for item in declared} if isinstance(declared, list) else set()
+    )
     for category, hints in CATEGORY_SECTION_HINTS.items():
         if category_counts.get(category, 0):
             continue
@@ -426,6 +465,9 @@ def final_feedback(
                 for section in candidates[:3]
             )
             sparse.append(f"{CATEGORY_LABELS[category]}（未读：{labels}）")
+            continue
+        if category in declared:
+            # 已读相关章节且模型明确声明“读过后仍无证据”，不再强求。
             continue
         if any(
             not section["is_noise_section"]
@@ -447,6 +489,21 @@ def final_feedback(
             "以下模块的相关章节已经读过，但 final 中没有一条证据："
             + "、".join(read_but_empty)
             + "。请回到这些章节找逐字原句补上；若原文确实没有该方面表述，才在 missing 里说明。",
+        )
+    # 没有标题含 limitation 的章节时上面的检查不会触发：空模块必须补证据或明确声明 missing。
+    undeclared = [
+        CATEGORY_LABELS[category]
+        for category in CATEGORY_LABELS
+        if not category_counts.get(category, 0) and category not in declared
+    ]
+    if undeclared:
+        return (
+            "coverage",
+            "以下模块没有任何证据，也没有在 missing 里声明："
+            + "、".join(undeclared)
+            + "。局限与未来工作常写在讨论/结论或实验的失败情形里；"
+            "请从已读章节的摘录里取原句补进该模块（不要写进别的模块）；"
+            "读过后原文确实没有，才把该模块名写进 missing。",
         )
     return "", ""
 
