@@ -7,13 +7,12 @@
   元数据标注（标题/作者/年份/期刊/标签/备注/收藏）、检索与筛选、
   统计概览、单篇删除、重建索引、批量补齐索引、清单导出。
 
-元数据独立持久化在 data/kb/library.json 登记表中，不回写 Chroma metadata：
-元数据变更不会触发重新向量化，索引与标注互不干扰。
+元数据独立持久化在 SQLite 登记表（data/kb/library.db，首次启动自动迁移旧 library.json），
+不回写 Chroma metadata：元数据变更不会触发重新向量化，且具备 ACID 事务一致性。
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import threading
@@ -66,6 +65,7 @@ from app.services.kb_enrichment import KbEnrichmentMixin
 from app.services.kb_health import KbIndexHealthMixin
 from app.services.kb_listing import KbListingMixin
 from app.services.kb_maintenance import KbMaintenanceMixin
+from app.services.kb_store import KbMetadataStore
 
 REGISTRY_VERSION = 1
 
@@ -92,11 +92,22 @@ class KbService(KbListingMixin, KbMaintenanceMixin, KbIndexHealthMixin, KbEnrich
         self.corpus_service = corpus_service
         self.corpus_dir = Path(corpus_service.local_corpus_dir)
         self.registry_path = Path(registry_path)
-        self.export_dir = self.registry_path.parent / "exports"
+        if self.registry_path.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+            self.db_path = self.registry_path
+            legacy_json = self.registry_path.with_suffix(".json")
+        else:
+            self.db_path = self.registry_path.with_suffix(".db")
+            legacy_json = self.registry_path
+        self.export_dir = self.db_path.parent / "exports"
         self.embedding_model_name = embedding_model_name
         self.rerank_model_name = rerank_model_name
 
         self._lock = threading.Lock()
+        self._store = KbMetadataStore(
+            self.db_path,
+            legacy_json_path=legacy_json,
+            hash_cache_limit=HASH_CACHE_LIMIT,
+        )
         self._registry = self._load_registry()
         self._size_cache: dict[str, tuple[float, int]] = {}
         self._title_cache: dict[str, tuple[float, int, str]] = {}
@@ -112,56 +123,23 @@ class KbService(KbListingMixin, KbMaintenanceMixin, KbIndexHealthMixin, KbEnrich
         }
 
     def _load_registry(self) -> dict[str, Any]:
-        if not self.registry_path.is_file():
-            return self._empty_registry()
         try:
-            with open(self.registry_path, encoding="utf-8") as handle:
-                payload = json.load(handle)
-        except (OSError, json.JSONDecodeError) as exc:
-            backup = self.registry_path.with_name(
-                f"{self.registry_path.name}.broken.{int(time.time())}"
-            )
-            logger.warning(f"知识库登记表损坏，已备份到 {backup}: {exc}")
-            try:
-                self.registry_path.replace(backup)
-            except OSError:
-                pass
+            return self._store.load_all()
+        except Exception as exc:
+            logger.warning(f"知识库 SQLite 登记表读取失败，使用空登记表: {exc}")
             return self._empty_registry()
-
-        registry = self._empty_registry()
-        if isinstance(payload, dict):
-            documents = payload.get("documents")
-            hash_cache = payload.get("hash_cache")
-            if isinstance(documents, dict):
-                registry["documents"] = {
-                    str(key): dict(value)
-                    for key, value in documents.items()
-                    if isinstance(value, dict)
-                }
-            if isinstance(hash_cache, dict):
-                registry["hash_cache"] = {
-                    str(key): str(value)
-                    for key, value in hash_cache.items()
-                    if isinstance(value, (str, int)) and str(value)
-                }
-            try:
-                registry["updated_at"] = int(payload.get("updated_at") or 0)
-            except (TypeError, ValueError):
-                registry["updated_at"] = 0
-        return registry
 
     def _save_registry_locked(self) -> None:
-        """写回登记表（调用方需持有 self._lock）。"""
+        """写回登记表（调用方需持有 self._lock，SQLite 事务持久化）。"""
         try:
-            self.registry_path.parent.mkdir(parents=True, exist_ok=True)
             self._prune_hash_cache_locked()
-            self._registry["updated_at"] = int(time.time() * 1000)
-            temp_path = self.registry_path.with_name(f"{self.registry_path.name}.tmp")
-            with open(temp_path, "w", encoding="utf-8") as handle:
-                json.dump(self._registry, handle, ensure_ascii=False, indent=2)
-            os.replace(temp_path, self.registry_path)
-        except OSError as exc:
-            logger.warning(f"知识库登记表写入失败: {exc}")
+            updated_at = self._store.save_snapshot(
+                self._registry.get("documents") or {},
+                self._registry.get("hash_cache") or {},
+            )
+            self._registry["updated_at"] = updated_at
+        except Exception as exc:
+            logger.warning(f"知识库 SQLite 登记表写入失败: {exc}")
 
     def _prune_hash_cache_locked(self) -> None:
         cache = self._registry.get("hash_cache") or {}

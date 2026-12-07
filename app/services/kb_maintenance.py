@@ -405,8 +405,13 @@ class KbMaintenanceMixin:
         if isinstance(value, bool):
             return "是" if value else "否"
         if isinstance(value, (list, tuple)):
-            return " | ".join(str(item) for item in value)
-        return str(value)
+            text = " | ".join(str(item) for item in value)
+        else:
+            text = str(value)
+        # 防止导出 CSV 在 Excel/Sheets 中触发公式注入
+        if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+            return "'" + text
+        return text
 
     def export_file(self, model, fmt: str = "csv") -> dict[str, Any]:
         content, _media_type, filename = self.export_payload(model, fmt)

@@ -154,16 +154,19 @@ class KbEnrichmentMixin:
     def _generate_tags_with_llm(
         self, model, candidates: list[tuple[str, dict[str, Any]]]
     ) -> tuple[dict[str, list[str]], str | None]:
-        """一次批量生成候选文献的主题标签；失败时返回空结果和错误信息。"""
+        """按批次生成候选文献的主题标签，避免大文献库单次提示词溢出。"""
         if not candidates:
             return {}, None
         llm = self._resolve_tag_llm(model)
         if llm is None:
             return {}, "未找到可用的生成模型，标签未生成"
 
-        payload = []
-        for doc_hash, entry in candidates:
-            payload.append(
+        batch_size = 12
+        merged_tags: dict[str, list[str]] = {}
+        errors: list[str] = []
+        for start in range(0, len(candidates), batch_size):
+            batch = candidates[start : start + batch_size]
+            payload = [
                 {
                     "doc_id": doc_hash,
                     "title": str(entry.get("title") or "").strip(),
@@ -172,25 +175,27 @@ class KbEnrichmentMixin:
                     "venue": str(entry.get("venue") or "").strip(),
                     "abstract": str(entry.get("abstract") or "").strip()[:900],
                 }
+                for doc_hash, entry in batch
+            ]
+            messages = [
+                SystemMessage(content=LLM_TAG_SYSTEM_PROMPT),
+                HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
+            ]
+            try:
+                response = llm.invoke(messages)
+            except Exception as exc:  # noqa: BLE001 - 单批失败不应中断元数据维护
+                logger.warning(f"LLM 标签生成失败: {type(exc).__name__}: {exc}")
+                errors.append(f"{type(exc).__name__}: {exc}")
+                continue
+            parsed = self._parse_tags_response(
+                self._message_content(response),
+                {doc_hash for doc_hash, _ in batch},
             )
+            if not parsed:
+                logger.warning("LLM 标签生成返回内容无法解析")
+            merged_tags.update(parsed)
 
-        messages = [
-            SystemMessage(content=LLM_TAG_SYSTEM_PROMPT),
-            HumanMessage(content=json.dumps(payload, ensure_ascii=False)),
-        ]
-        try:
-            response = llm.invoke(messages)
-        except Exception as exc:  # noqa: BLE001 - 单个模型调用失败不应中断元数据维护
-            logger.warning(f"LLM 标签生成失败: {type(exc).__name__}: {exc}")
-            return {}, f"{type(exc).__name__}: {exc}"
-
-        tags_by_id = self._parse_tags_response(
-            self._message_content(response),
-            {doc_hash for doc_hash, _ in candidates},
-        )
-        if not tags_by_id:
-            logger.warning("LLM 标签生成返回内容无法解析")
-        return tags_by_id, None
+        return merged_tags, ("; ".join(errors[:2]) if errors and not merged_tags else None)
 
     def _apply_generated_tags(self, entry: dict[str, Any], tags: list[str]) -> bool:
         normalized = self._normalize_tags(tags)[:5]
@@ -402,20 +407,39 @@ class KbEnrichmentMixin:
         tags_by_id, tag_error = self._generate_tags_with_llm(model, tag_candidates)
         tags_generated = 0
         with self._lock:
-            for _doc_hash, entry in tag_candidates:
-                before_tags = self._normalize_tags(entry.get("tags") or [])
+            # 重新合并到实时登记表条目，防止覆盖锁外等待 LLM 期间并发提交的人工编辑。
+            for _doc_hash in list(enriched_ids):
+                snapshot = registry_docs.get(_doc_hash)
+                if snapshot is None:
+                    continue
+                live_entry = self._entry_locked(_doc_hash)
+                for field in (
+                    "title",
+                    "authors",
+                    "year",
+                    "venue",
+                    "page_count",
+                    "abstract",
+                    "has_abstract",
+                ):
+                    if snapshot.get(field) and not live_entry.get(field):
+                        live_entry[field] = snapshot[field]
+                self._save_entry_locked(_doc_hash, live_entry)
+
+            for _doc_hash, _candidate in tag_candidates:
                 tags = tags_by_id.get(_doc_hash) or []
                 if not tags:
                     continue
-                if self._apply_generated_tags(entry, tags):
+                live_entry = self._entry_locked(_doc_hash)
+                if not self._should_generate_tags(live_entry):
+                    continue
+                before_tags = self._normalize_tags(live_entry.get("tags") or [])
+                if self._apply_generated_tags(live_entry, tags):
                     enriched_ids.add(_doc_hash)
-                if self._normalize_tags(entry.get("tags") or []) != before_tags:
+                    self._save_entry_locked(_doc_hash, live_entry)
+                if self._normalize_tags(live_entry.get("tags") or []) != before_tags:
                     tags_generated += 1
                     filled_fields["tags"] = filled_fields.get("tags", 0) + 1
-            for _doc_hash in enriched_ids:
-                entry = registry_docs.get(_doc_hash)
-                if entry is not None:
-                    self._save_entry_locked(_doc_hash, entry)
             self._save_registry_locked()
             enriched_documents = len(enriched_ids)
 

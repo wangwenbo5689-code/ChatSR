@@ -280,8 +280,9 @@ class KbIndexHealthMixin:
         pending_paths = health["_pending_paths"]
         if pending_paths:
             try:
-                model.add_corpus([str(path) for path in pending_paths], persist_files=True)
-                self._sync_runtime_indexes(model)
+                with rag_lock:
+                    model.add_corpus([str(path) for path in pending_paths], persist_files=True)
+                    self._sync_runtime_indexes(model)
                 indexed_pending = len(pending_paths)
                 actions.append(
                     {

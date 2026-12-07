@@ -67,6 +67,8 @@ def kb_figure(request: Request, doc_hash: str, filename: str):
     if not _DOC_HASH_RE.match(doc_hash) or not _FIGURE_FILENAME_RE.match(filename):
         raise HTTPException(status_code=404, detail="图片不存在")
     context = get_app_context(request)
+    if context.model is None:
+        raise HTTPException(status_code=503, detail="模型尚未加载")
     base_dir = (Path(context.model.save_corpus_emb_dir) / "figures").resolve()
     target = (base_dir / doc_hash / filename).resolve()
     if base_dir not in target.parents or not target.is_file():
@@ -111,6 +113,39 @@ def kb_document_detail(request: Request, doc_id: str):
     return run_action(
         lambda: context.kb_service.get_document(context.model, doc_id),
         "获取文献详情失败",
+    )
+
+
+@router.api_route("/documents/{doc_id}/pdf", methods=["GET", "HEAD"])
+def kb_document_pdf(request: Request, doc_id: str):
+    """安全返回知识库文献原 PDF，供前端引用抽屉按页跳转预览（支持 Range 流式加载）。"""
+    if not _DOC_HASH_RE.match(str(doc_id or "").strip().lower()):
+        raise HTTPException(status_code=404, detail="文献不存在")
+    context = get_app_context(request)
+    if context.model is None:
+        raise HTTPException(status_code=503, detail="模型尚未加载")
+    detail = run_action(
+        lambda: context.kb_service.get_document(context.model, doc_id),
+        "获取文献 PDF 失败",
+    )
+    file_path = (detail.get("document") or {}).get("file_path")
+    if not file_path:
+        raise HTTPException(status_code=404, detail="原 PDF 文件不存在")
+    corpus_root = Path(context.kb_service.corpus_dir).resolve()
+    target = Path(file_path).resolve()
+    if (
+        corpus_root not in target.parents
+        or not target.is_file()
+        or target.suffix.lower() != ".pdf"
+    ):
+        raise HTTPException(status_code=404, detail="原 PDF 文件不存在")
+    return FileResponse(
+        str(target),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": "inline",
+            "Cache-Control": "private, max-age=3600",
+        },
     )
 
 

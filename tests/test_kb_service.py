@@ -310,7 +310,7 @@ class KbServiceTests(unittest.TestCase):
         )
 
         self.assertEqual(response["metadata"]["tags"], ["注意力机制", "Transformer"])
-        self.assertTrue(self.registry_path.is_file())
+        self.assertTrue(self.kb_service.db_path.is_file())
 
         reloaded = KbService(
             corpus_service=self.corpus_service,
