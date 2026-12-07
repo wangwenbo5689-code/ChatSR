@@ -20,13 +20,16 @@ import {
   XMarkIcon,
 } from "@heroicons/vue/24/outline";
 
-import { md } from "../lib/markdown";
+import ComparisonMatrixCard from "./ComparisonMatrixCard.vue";
+import { copyToClipboard } from "../lib/clipboard";
+import { md, renderMarkdownCached } from "../lib/markdown";
 import type { ChatMessage, ChatSource } from "../types";
 
 const props = defineProps<{ message: ChatMessage; canDelete?: boolean }>();
 const emit = defineEmits<{
   (event: "open-source", source: ChatSource): void;
   (event: "delete-turn"): void;
+  (event: "ask-followup", question: string): void;
 }>();
 
 const CITATION_MARK = /\n{2,}(回答引用内容|参考来源)\s*[：:]/;
@@ -48,7 +51,72 @@ const parts = computed(() => {
   return { body, citations };
 });
 
-const html = computed(() => md.render(parts.value.body));
+function decorateInlineCitations(renderedHtml: string, validIndexes: Set<string>): string {
+  if (!validIndexes.size || !renderedHtml.includes("[")) return renderedHtml;
+  const segments = renderedHtml.split(/(<[^>]+>)/g);
+  let skipDepth = 0;
+  let mathDepth = 0;
+  return segments
+    .map((segment) => {
+      if (segment.startsWith("<")) {
+        const lower = segment.toLowerCase();
+        if (/^<(code|pre|a|button)(\s|>)/.test(lower)) {
+          skipDepth += 1;
+        } else if (/^<\/(code|pre|a|button)>/.test(lower)) {
+          skipDepth = Math.max(0, skipDepth - 1);
+        } else if (mathDepth > 0) {
+          if (/^<(span|div)(\s|>)/.test(lower) && !/\/>$/.test(lower)) {
+            mathDepth += 1;
+          } else if (/^<\/(span|div)>/.test(lower)) {
+            mathDepth = Math.max(0, mathDepth - 1);
+          }
+        } else if (/^<(span|div)\b[^>]*class="[^"]*\bmd-math(?:-block)?\b/.test(lower)) {
+          mathDepth = 1;
+        }
+        return segment;
+      }
+      if (skipDepth > 0 || mathDepth > 0) return segment;
+      return segment.replace(/\[(\d{1,3})\]/g, (match, num: string) => {
+        if (!validIndexes.has(num)) return match;
+        return `<button type="button" class="inline-cite-chip" data-cite-index="${num}" title="查看来源 [${num}]">${num}</button>`;
+      });
+    })
+    .join("");
+}
+
+const inlineSourcesByIndex = computed(() => {
+  const map = new Map<string, ChatSource>();
+  for (const source of props.message.sources || []) {
+    if (Array.isArray(source.ref_indexes) && source.ref_indexes.length) {
+      for (const orig of source.ref_indexes) {
+        map.set(String(orig), source);
+      }
+    }
+    if (!map.has(String(source.index))) {
+      map.set(String(source.index), source);
+    }
+  }
+  return map;
+});
+
+const html = computed(() => {
+  const rendered = renderMarkdownCached(parts.value.body, {
+    cacheTail: !props.message.pending,
+  });
+  if (props.message.role !== "assistant") return rendered;
+  const keys = new Set<string>(inlineSourcesByIndex.value.keys());
+  return decorateInlineCitations(rendered, keys);
+});
+
+function onMarkdownClick(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  const chip = target?.closest<HTMLElement>(".inline-cite-chip");
+  if (!chip) return;
+  const idx = chip.dataset.citeIndex;
+  if (!idx) return;
+  const source = inlineSourcesByIndex.value.get(idx) ?? sourcesByIndex.value.get(idx);
+  if (source) emit("open-source", source);
+}
 
 const COLLAPSE_MIN_CHARS = 260;
 const collapsed = ref(false);
@@ -63,7 +131,6 @@ const canCollapse = computed(
       (props.message.images?.length ?? 0) >= 2),
 );
 
-/** 本轮回答用到的表格来源，用于“表格数据来源”表与折叠摘要 */
 const tableSources = computed(() =>
   (props.message.sources || []).filter((source) => source.element_type === "table"),
 );
@@ -91,7 +158,6 @@ function toggleCollapse() {
   collapsed.value = !collapsed.value;
 }
 
-/** 文献配图点击放大预览：支持缩放、拖拽平移、同轮多图左右切换 */
 const previewImages = computed(() => props.message.images || []);
 const previewIndex = ref<number | null>(null);
 const previewFigure = computed(() => {
@@ -234,7 +300,6 @@ onBeforeUnmount(() => {
   document.body.style.overflow = "";
 });
 
-// 同一位置的消息被替换（切换会话、删除本轮后列表前移）时，折叠状态不应沿用
 watch(
   () => [props.message.role, props.message.content],
   () => {
@@ -288,32 +353,7 @@ function openSource(item: { index: string }) {
 const copied = ref(false);
 
 async function copyMarkdown() {
-  const text = props.message.content || "";
-  let ok = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    }
-  } catch {
-    ok = false;
-  }
-  if (!ok) {
-    // 非安全上下文或权限被拒时回退到 execCommand
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.position = "fixed";
-    area.style.top = "-1000px";
-    area.style.opacity = "0";
-    document.body.appendChild(area);
-    area.select();
-    try {
-      ok = document.execCommand("copy");
-    } catch {
-      ok = false;
-    }
-    document.body.removeChild(area);
-  }
+  const ok = await copyToClipboard(props.message.content || "");
   copied.value = ok;
   if (ok) {
     window.setTimeout(() => {
@@ -325,13 +365,31 @@ async function copyMarkdown() {
 
 <template>
   <div class="bubble-row" :class="message.role">
-    <div v-if="message.role === 'assistant'" class="bubble-avatar" aria-hidden="true">
-      <SparklesIcon class="ow-icon ow-icon-md" />
+    <div
+      v-if="message.role === 'assistant'"
+      class="bubble-avatar"
+      :class="{ 'is-thinking': message.pending }"
+      aria-hidden="true"
+    >
+      <svg class="gemini-avatar-spark" viewBox="0 0 28 28" fill="none">
+        <defs>
+          <linearGradient id="chatsr-msg-spark" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#4285F4" />
+            <stop offset="50%" stop-color="#9B72CB" />
+            <stop offset="100%" stop-color="#D96570" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M14 2C14.8 9.2 18.8 13.2 26 14C18.8 14.8 14.8 18.8 14 26C13.2 18.8 9.2 14.8 2 14C9.2 13.2 13.2 9.2 14 2Z"
+          fill="url(#chatsr-msg-spark)"
+        />
+      </svg>
     </div>
+
     <div class="bubble" :class="[message.role, { error: message.error }]">
-      <div v-if="message.pending && !message.content" class="typing">
-        <span></span><span></span><span></span>
-        <span v-if="message.status" class="typing-status">{{ message.status }}</span>
+      <div v-if="message.pending && !message.content && !message.comparison" class="typing">
+        <span class="typing-dots"><span></span><span></span><span></span></span>
+        <span class="typing-status">{{ message.status || "正在思考并检索文献…" }}</span>
       </div>
 
       <template v-else>
@@ -346,31 +404,44 @@ async function copyMarkdown() {
             </p>
           </div>
         </div>
+
         <div v-if="collapsed" class="bubble-collapsed">
           <p class="bubble-collapsed-text">{{ collapsedPreview }}</p>
           <p class="bubble-collapsed-meta">{{ collapsedMeta }}</p>
         </div>
 
         <template v-else>
-          <div class="md-body" v-html="html"></div>
+          <ComparisonMatrixCard
+            v-if="message.role === 'assistant' && message.comparison"
+            :comparison="message.comparison"
+            @open-source="emit('open-source', $event)"
+            @ask-followup="emit('ask-followup', $event)"
+          />
+          <div v-if="message.pending && !message.content && message.comparison" class="typing">
+            <span class="typing-dots"><span></span><span></span><span></span></span>
+            <span class="typing-status">矩阵已就绪，正在流式归纳横向对比结论…</span>
+          </div>
+
+          <div v-if="parts.body" class="md-body" v-html="html" @click="onMarkdownClick"></div>
 
           <div v-if="citationItems.length" class="citations">
             <p class="citations-title">
               <BookOpenIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-              <span class="block-label">REFERENCES</span> 引用来源
+              <span>引用来源</span>
+              <span class="citations-count">{{ citationItems.length }}</span>
             </p>
             <ul>
               <li
                 v-for="item in citationItems"
                 :key="item.key"
                 :class="{ clickable: !!sourcesByIndex.get(item.index) }"
-                :title="sourcesByIndex.get(item.index) ? '查看原文段' : ''"
+                :title="sourcesByIndex.get(item.index) ? '查看原文与 PDF 高亮' : ''"
                 @click="openSource(item)"
               >
                 <span v-if="item.index" class="cite-index">{{ item.index }}</span>
                 <span class="cite-text">{{ item.text }}</span>
                 <span v-if="sourcesByIndex.get(item.index)" class="cite-hint">
-                  查看原文
+                  原文
                   <ArrowTopRightOnSquareIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
                 </span>
               </li>
@@ -380,9 +451,8 @@ async function copyMarkdown() {
           <div v-if="tableSources.length" class="data-sources">
             <p class="citations-title">
               <BookOpenIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-              <span class="block-label">DATA SOURCES</span> 表格数据来源
+              <span>表格数据来源</span>
             </p>
-            <!-- 表格来源用 Markdown 表格渲染，与正文表格形状一致 -->
             <div class="md-body" v-html="tableSourcesHtml"></div>
           </div>
         </template>
@@ -393,27 +463,25 @@ async function copyMarkdown() {
         >
           <p class="figures-title">
             <PhotoIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-            <span class="block-label">FIGURES</span> 文献配图
+            <span>文献配图</span>
           </p>
-          <figure
-            v-for="(img, index) in message.images"
-            :key="img.url"
-            class="figure-item"
-          >
-            <button
-              type="button"
-              class="figure-thumb"
-              :aria-label="`放大预览：${figureCaption(img)}`"
-              @click="openPreview(index)"
-            >
-              <img :src="img.url" :alt="img.caption || '文献配图'" loading="lazy" />
-              <span class="figure-zoom">
-                <ArrowsPointingOutIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-                点击放大
-              </span>
-            </button>
-            <figcaption>{{ figureCaption(img) }}</figcaption>
-          </figure>
+          <div class="figure-grid">
+            <figure v-for="(img, index) in message.images" :key="img.url" class="figure-item">
+              <button
+                type="button"
+                class="figure-thumb"
+                :aria-label="`放大预览：${figureCaption(img)}`"
+                @click="openPreview(index)"
+              >
+                <img :src="img.url" :alt="img.caption || '文献配图'" loading="lazy" />
+                <span class="figure-zoom">
+                  <ArrowsPointingOutIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+                  放大
+                </span>
+              </button>
+              <figcaption>{{ figureCaption(img) }}</figcaption>
+            </figure>
+          </div>
         </div>
 
         <div
@@ -423,7 +491,7 @@ async function copyMarkdown() {
           <button
             v-if="canCollapse"
             type="button"
-            class="collapse-btn"
+            class="tool-btn"
             :aria-expanded="!collapsed"
             :title="collapsed ? '展开全文' : '收起内容'"
             @click="toggleCollapse"
@@ -435,23 +503,49 @@ async function copyMarkdown() {
           <button
             v-if="message.role === 'assistant'"
             type="button"
-            class="copy-btn"
+            class="tool-btn"
             @click="copyMarkdown"
           >
             <CheckIcon v-if="copied" class="ow-icon ow-icon-xs" aria-hidden="true" />
             <ClipboardDocumentIcon v-else class="ow-icon ow-icon-xs" aria-hidden="true" />
-            {{ copied ? "已复制" : "复制全文" }}
+            {{ copied ? "已复制" : "复制" }}
           </button>
           <button
             v-if="props.canDelete && message.role === 'assistant'"
             type="button"
-            class="delete-btn"
+            class="tool-btn is-danger"
             title="删除这一轮问答"
             @click="emit('delete-turn')"
           >
             <TrashIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
             删除本轮
           </button>
+        </div>
+
+        <div
+          v-if="
+            !collapsed &&
+            !message.pending &&
+            message.role === 'assistant' &&
+            message.followups?.length
+          "
+          class="followup-list"
+        >
+          <p class="followup-title">
+            <SparklesIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+            继续追问
+          </p>
+          <div class="followup-chips">
+            <button
+              v-for="q in message.followups"
+              :key="q"
+              type="button"
+              class="followup-chip"
+              @click="emit('ask-followup', q)"
+            >
+              {{ q }}
+            </button>
+          </div>
         </div>
       </template>
     </div>
@@ -550,170 +644,185 @@ async function copyMarkdown() {
   </div>
 </template>
 
-<style>
-/* Markdown 由 v-html 渲染，子节点不带 scoped 属性，故此处使用全局样式（类名均为本组件专属） */
+<style scoped>
 .bubble-row {
+  position: relative;
   display: flex;
-  gap: 10px;
-  margin-bottom: 18px;
+  align-items: flex-start;
+  gap: 0;
+  margin-bottom: 42px;
 }
 
 .bubble-row.user {
   justify-content: flex-end;
+  margin-bottom: 30px;
 }
 
 .bubble-avatar {
+  position: absolute;
+  left: -44px;
+  top: 2px;
   flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: #0f766e;
-  color: #fff;
-  font-size: 12.5px;
-  font-weight: 600;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-top: 2px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+}
+
+.gemini-avatar-spark {
+  width: 28px;
+  height: 28px;
+}
+
+.bubble-avatar.is-thinking .gemini-avatar-spark {
+  animation: gemini-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes gemini-pulse {
+  0%,
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 0.9;
+  }
+  50% {
+    transform: scale(1.14) rotate(45deg);
+    opacity: 1;
+  }
 }
 
 .bubble {
   position: relative;
-  max-width: 780px;
-  border-radius: 12px;
-  padding: 12px 16px;
-  font-size: 14px;
-  line-height: 1.75;
+  min-width: 0;
   word-break: break-word;
 }
 
 .bubble.user {
-  background: #0f766e;
-  color: #f8fbfa;
-  border-radius: 12px 12px 4px 12px;
-  box-shadow: 0 1px 2px rgba(15, 118, 110, 0.18);
+  max-width: min(760px, 84%);
+  padding: 14px 22px;
+  border: 0;
+  border-radius: 26px 26px 6px 26px;
+  background: var(--chatsr-surface-hover);
+  color: var(--chatsr-text);
+  font-size: 16.5px;
+  line-height: 1.72;
+}
+
+.bubble.user .md-body {
+  font-size: 16.5px;
+  line-height: 1.72;
+  color: var(--chatsr-text);
+}
+
+.bubble.user .md-body :deep(p:last-child) {
+  margin-bottom: 0;
 }
 
 .bubble.assistant {
-  background: #fff;
-  border: 1px solid #e6ecf0;
-  border-radius: 4px 12px 12px 12px;
-  color: #111827;
+  flex: 1;
+  width: 100%;
+  max-width: 100%;
+  padding: 2px 0 0;
+  background: transparent;
+  color: var(--chatsr-text);
 }
 
 .bubble.error {
-  border-color: #f0c4c4;
-  background: #fdf6f6;
-  color: #b91c1c;
+  padding: 14px 18px;
+  border: 1px solid #f6aea9;
+  border-radius: 16px;
+  background: #fce8e6;
+  color: var(--chatsr-danger);
 }
 
-.bubble-tools {
+.bubble-attachment {
   display: flex;
-  justify-content: flex-end;
-  gap: 2px;
-  margin-top: 8px;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--chatsr-line);
+  border-radius: 14px;
+  background: #ffffff;
 }
 
-.copy-btn {
-  border: none;
-  background: transparent;
-  color: #4b5563;
-  font-size: 12.5px;
-  line-height: 1;
-  padding: 5px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.copy-btn:hover,
-.copy-btn:focus-visible {
-  background: #f3f4f6;
-  color: #111827;
-  outline: none;
-}
-
-.delete-btn {
-  border: none;
-  background: transparent;
-  color: #6b7280;
-  font-size: 12.5px;
-  line-height: 1;
-  padding: 5px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.delete-btn:hover,
-.delete-btn:focus-visible {
-  background: #fdf2f2;
-  color: #b91c1c;
-  outline: none;
-}
-
-.collapse-btn {
+.bubble-attachment-icon {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  border: none;
-  background: transparent;
-  color: #6b7280;
-  font-size: 12.5px;
-  line-height: 1;
-  padding: 5px 8px;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: var(--chatsr-accent-wash);
+  color: var(--chatsr-accent-hover);
+  flex: none;
 }
 
-.collapse-btn:hover,
-.collapse-btn:focus-visible {
-  background: #f3f4f6;
-  color: #374151;
-  outline: none;
+.bubble-attachment-text {
+  min-width: 0;
+}
+
+.bubble-attachment-name {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--chatsr-text);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bubble-attachment-meta {
+  margin: 1px 0 0;
+  font-size: 12px;
+  color: var(--chatsr-muted);
+  line-height: 1.4;
 }
 
 .typing {
   display: inline-flex;
-  gap: 4px;
   align-items: center;
-  height: 20px;
+  gap: 10px;
+  min-height: 28px;
+  padding: 4px 0;
 }
 
-.typing span {
+.typing-dots {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.typing-dots span {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #a9babf;
-  animation: blink 1.2s infinite ease-in-out;
+  background: var(--chatsr-accent);
+  animation: gemini-blink 1.2s infinite ease-in-out;
 }
 
-.typing span:nth-child(2) {
-  animation-delay: 0.2s;
+.typing-dots span:nth-child(2) {
+  animation-delay: 0.18s;
+  background: #9b72cb;
 }
 
-.typing span:nth-child(3) {
-  animation-delay: 0.4s;
+.typing-dots span:nth-child(3) {
+  animation-delay: 0.36s;
+  background: #d96570;
 }
 
-.typing .typing-status {
-  width: auto;
-  height: auto;
-  border-radius: 0;
-  background: none;
-  animation: none;
-  margin-left: 6px;
-  font-size: 12px;
-  color: #6b7f86;
-  white-space: nowrap;
+.typing-status {
+  font-size: 13.5px;
+  color: var(--chatsr-muted);
 }
 
-@keyframes blink {
+@keyframes gemini-blink {
   0%,
   80%,
   100% {
-    opacity: 0.3;
+    opacity: 0.35;
     transform: translateY(0);
   }
   40% {
@@ -722,168 +831,88 @@ async function copyMarkdown() {
   }
 }
 
-.md-body {
-  font-size: 14px;
-  line-height: 1.78;
-  overflow-wrap: anywhere;
+.bubble-collapsed {
+  margin-top: 2px;
+  padding: 12px 16px;
+  border-radius: 16px;
+  background: var(--chatsr-surface-muted);
 }
 
-.md-body p {
-  margin: 0 0 0.7em;
-}
-
-.md-body p:last-child {
-  margin-bottom: 0;
-}
-
-.md-body h1,
-.md-body h2,
-.md-body h3,
-.md-body h4,
-.md-body h5,
-.md-body h6 {
-  margin: 1.05em 0 0.5em;
-  font-weight: 650;
-  color: #0f3d3a;
-  line-height: 1.45;
-}
-
-.md-body h1 {
-  font-size: 17px;
-}
-
-.md-body h2 {
-  font-size: 16px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid #edf2f2;
-}
-
-.md-body h3 {
-  font-size: 15px;
-}
-
-.md-body h4,
-.md-body h5,
-.md-body h6 {
-  font-size: 14px;
-}
-
-.md-body strong {
-  font-weight: 650;
-  color: #0b3d39;
-}
-
-.md-body em {
-  font-style: italic;
-}
-
-.md-body ul,
-.md-body ol {
-  margin: 0.3em 0 0.75em;
-  padding-left: 1.5em;
-}
-
-.md-body li {
-  margin-bottom: 0.25em;
-}
-
-.md-body li > p {
+.bubble-collapsed-text {
   margin: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--chatsr-text-secondary);
+  font-size: 14px;
+  line-height: 1.65;
 }
 
-.md-body code {
-  background: #f1f5f6;
-  border-radius: 4px;
-  padding: 1px 5px;
-  font-size: 13px;
-  font-family: "JetBrains Mono", Consolas, monospace;
+.bubble-collapsed-meta {
+  margin: 6px 0 0;
+  color: var(--chatsr-muted);
+  font-size: 12px;
 }
 
-.md-body pre {
-  background: #f6f8f9;
-  border: 1px solid #e6ecf0;
-  border-radius: 8px;
-  padding: 10px 12px;
-  overflow-x: auto;
-  margin: 0.6em 0;
-  line-height: 1.6;
-}
-
-.md-body pre code {
-  background: transparent;
-  padding: 0;
-  font-size: 13px;
-}
-
-.md-body blockquote {
-  margin: 0.6em 0;
-  padding: 4px 12px;
-  border-left: 3px solid #cfe3df;
-  background: #f8fbfa;
-  color: #4a5b64;
-  border-radius: 0 6px 6px 0;
-}
-
-.md-body hr {
-  border: none;
-  border-top: 1px solid #edf2f2;
-  margin: 1em 0;
-}
-
-.md-body a {
-  color: #0f766e;
-  text-decoration: none;
-  border-bottom: 1px solid rgba(15, 118, 110, 0.35);
-}
-
-.md-body a:hover {
-  color: #0b5f58;
-}
-
-.md-body img {
-  max-width: 100%;
-  border-radius: 8px;
-  display: block;
-  margin: 0.6em 0;
-}
-
-.md-table {
-  overflow-x: auto;
-  margin: 0.6em 0;
-}
-
-.md-body table {
-  border-collapse: collapse;
-  min-width: 100%;
-  font-size: 13px;
-}
-
-.md-body th,
-.md-body td {
-  border: 1px solid #e6ecf0;
-  padding: 6px 10px;
-  text-align: left;
-}
-
-.md-body th {
-  background: #f6f9fa;
-  color: #374151;
+/* Inline citation pills */
+.md-body :deep(.inline-cite-chip) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 2px;
+  padding: 0 6px;
+  min-width: 20px;
+  height: 19px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--chatsr-accent-wash);
+  color: var(--chatsr-accent-hover);
+  font-size: 11px;
   font-weight: 600;
-  white-space: nowrap;
+  line-height: 1;
+  vertical-align: 1px;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.12s ease;
 }
 
-.citations {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed #e2eaea;
+.md-body :deep(.inline-cite-chip:hover) {
+  background: var(--chatsr-accent-soft);
+  transform: translateY(-1px);
 }
 
-.citations-title {
-  margin: 0 0 6px;
-  font-size: 12.5px;
+/* References & Data Sources */
+.citations,
+.data-sources {
+  margin-top: 22px;
+  padding: 18px 20px;
+  border-radius: 18px;
+  background: var(--chatsr-surface-subtle);
+  border: 1px solid var(--chatsr-line-soft);
+}
+
+.citations-title,
+.figures-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.04em;
-  color: #6b7280;
+  color: var(--chatsr-text-secondary);
+}
+
+.citations-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--chatsr-surface-hover);
+  color: var(--chatsr-text-secondary);
+  font-size: 11px;
 }
 
 .citations ul {
@@ -897,570 +926,100 @@ async function copyMarkdown() {
 
 .citations li {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
-  font-size: 13px;
-  color: #52646d;
-  background: #f7faf9;
-  border-radius: 6px;
-  padding: 5px 9px;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  font-size: 14.5px;
+  line-height: 1.65;
+  color: var(--chatsr-text-secondary);
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
 .citations li.clickable {
   cursor: pointer;
-  transition: background 0.15s ease, box-shadow 0.15s ease;
-}
-
-.citations li.clickable:hover {
-  background: #eef7f4;
-  box-shadow: inset 2px 0 0 #0f766e;
-}
-
-.cite-hint {
-  flex: none;
-  margin-left: auto;
-  font-size: 12.5px;
-  color: #0f766e;
-  opacity: 0.75;
-}
-
-.cite-index {
-  flex: none;
-  min-width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  background: #e8f4f1;
-  color: #0f766e;
-  font-size: 12.5px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.figure-list {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed #e2eaea;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.data-sources {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed #e2eaea;
-}
-
-.figures-title {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: #6b7280;
-}
-
-.figure-item {
-  margin: 0;
-  background: #fbfdfc;
-  border: 1px solid #e6eeeb;
-  border-radius: 8px;
-  padding: 8px;
-}
-
-.figure-item img {
-  display: block;
-  width: 100%;
-  max-height: 360px;
-  object-fit: contain;
-  border-radius: 5px;
-  background: #fff;
-}
-
-.figure-item figcaption {
-  margin-top: 6px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #5a6c75;
-}
-
-.cite-text {
-  min-width: 0;
-  line-height: 1.6;
-}
-
-/* 用户气泡：深色底上的 Markdown 元素配色 */
-.bubble.user .md-body {
-  color: #f8fbfa;
-}
-
-.bubble.user .md-body strong {
-  color: #ffffff;
-}
-
-.bubble.user .md-body code {
-  background: rgba(255, 255, 255, 0.16);
-  color: #f1fffb;
-}
-
-.bubble.user .md-body pre {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.25);
-}
-
-.bubble.user .md-body pre code {
-  background: transparent;
-  color: #f1fffb;
-}
-
-.bubble.user .md-body a {
-  color: #d7fff7;
-  border-bottom-color: rgba(215, 255, 247, 0.4);
-}
-
-.bubble.user .md-body h1,
-.bubble.user .md-body h2,
-.bubble.user .md-body h3,
-.bubble.user .md-body h4 {
-  color: #ffffff;
-}
-
-.bubble.user .md-body h2 {
-  border-bottom-color: rgba(255, 255, 255, 0.18);
-}
-
-.bubble.user .md-body blockquote {
-  background: rgba(255, 255, 255, 0.1);
-  border-left-color: rgba(255, 255, 255, 0.32);
-  color: #eaf6f3;
-}
-
-.bubble.user .md-body th,
-.bubble.user .md-body td {
-  border-color: rgba(255, 255, 255, 0.28);
-  font-size: 13px;
-}
-
-.bubble.user .md-body th {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-}
-
-.bubble.user .md-body hr {
-  border-top-color: rgba(255, 255, 255, 0.18);
-}
-/* ── Academic workbench skin ───────────────────────────────────────────── */
-.bubble-row {
-  gap: 12px;
-  margin-bottom: 24px;
-}
-
-.bubble-avatar {
-  width: 29px;
-  height: 31px;
-  margin-top: 3px;
-  border: 1px solid var(--chatsr-accent);
-  border-radius: 2px;
-  background: var(--chatsr-surface);
-  color: var(--chatsr-accent);
-  font-family: var(--chatsr-font-display);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  box-shadow: inset 0 0 0 3px var(--chatsr-surface), inset 0 0 0 4px rgba(46, 90, 68, 0.15);
-}
-
-.bubble {
-  max-width: 780px;
-  padding: 14px 18px;
-  border-radius: var(--chatsr-r-control);
-  font-size: 14.5px;
-  line-height: 1.85;
-}
-
-.bubble.user {
-  max-width: 640px;
-  border: 1px solid var(--chatsr-accent);
-  border-radius: var(--chatsr-r-control);
-  background: var(--chatsr-accent);
-  color: var(--chatsr-on-accent);
-  box-shadow: none;
-}
-
-.bubble.assistant {
-  border: 1px solid var(--chatsr-line);
-  border-radius: var(--chatsr-r-control);
-  background: var(--chatsr-surface-raised);
-  color: var(--chatsr-text);
-  box-shadow: var(--chatsr-shadow-card);
-}
-
-.bubble.error {
-  border-color: rgba(161, 70, 60, 0.34);
-  background: #fbf5f1;
-  color: var(--chatsr-danger);
-}
-
-.bubble-tools {
-  margin-top: 12px;
-  gap: 4px;
-}
-
-.bubble-collapsed {
-  margin-top: 2px;
-  padding: 10px 12px;
-  border: 1px dashed var(--chatsr-line);
-  border-radius: var(--chatsr-r-control);
-  background: var(--chatsr-surface-sunken);
-}
-
-.bubble-collapsed-text {
-  margin: 0;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  color: var(--chatsr-text-secondary);
-  font-size: 13.5px;
-  line-height: 1.75;
-}
-
-.bubble-collapsed-meta {
-  margin: 6px 0 0;
-  color: var(--chatsr-faint);
-  font-family: var(--chatsr-font-mono);
-  font-size: 11.5px;
-  letter-spacing: 0.03em;
-}
-
-.bubble.user .bubble-collapsed {
-  border-color: rgba(255, 255, 255, 0.28);
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.bubble.user .bubble-collapsed-text {
-  color: rgba(255, 255, 255, 0.82);
-}
-
-.bubble.user .bubble-collapsed-meta {
-  color: rgba(255, 255, 255, 0.58);
-}
-
-.bubble.user .collapse-btn {
-  color: rgba(255, 255, 255, 0.72);
-}
-
-.bubble.user .collapse-btn:hover,
-.bubble.user .collapse-btn:focus-visible {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-}
-
-.copy-btn,
-.delete-btn,
-.collapse-btn {
-  padding: 4px 7px;
-  border-radius: 8px;
-  font-family: var(--chatsr-font-body);
-  font-size: 12.5px;
-  letter-spacing: 0;
-}
-
-.collapse-btn {
-  color: var(--chatsr-faint);
-}
-
-.collapse-btn:hover,
-.collapse-btn:focus-visible {
-  background: #f3f4f6;
-  color: var(--chatsr-text);
-}
-
-.copy-btn {
-  color: var(--chatsr-faint);
-}
-
-.copy-btn:hover,
-.copy-btn:focus-visible {
-  background: #f3f4f6;
-  color: var(--chatsr-text);
-}
-
-.delete-btn {
-  color: var(--chatsr-faint);
-}
-
-.delete-btn:hover,
-.delete-btn:focus-visible {
-  background: #f8ede9;
-  color: var(--chatsr-danger);
-}
-
-.typing span {
-  background: var(--chatsr-accent);
-}
-
-.md-body {
-  font-size: 14.5px;
-  line-height: 1.88;
-}
-
-.md-math {
-  white-space: nowrap;
-  vertical-align: baseline;
-}
-
-.md-math-block {
-  display: block;
-  margin: 0.7em 0;
-  padding: 2px 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  text-align: center;
-}
-
-.md-math-block .katex-display {
-  margin: 0.4em 0;
-}
-
-.md-tex {
-  white-space: nowrap;
-}
-
-.md-tex-radicand {
-  border-top: 1px solid currentColor;
-}
-
-.md-body p {
-  margin: 0 0 0.78em;
-}
-
-.md-body h1,
-.md-body h2,
-.md-body h3,
-.md-body h4,
-.md-body h5,
-.md-body h6 {
-  margin: 1.15em 0 0.55em;
-  font-family: var(--chatsr-font-display);
-  font-weight: 600;
-  line-height: 1.45;
-  letter-spacing: 0;
-  color: var(--chatsr-text);
-}
-
-.md-body h1 {
-  font-size: 19px;
-}
-
-.md-body h2 {
-  font-size: 17px;
-  padding-bottom: 5px;
-  border-bottom: 1px solid var(--chatsr-line-soft);
-}
-
-.md-body h3 {
-  font-size: 15.5px;
-}
-
-.md-body h4,
-.md-body h5,
-.md-body h6 {
-  font-size: 14.5px;
-}
-
-.md-body strong {
-  font-weight: 650;
-  color: var(--chatsr-accent);
-}
-
-.md-body code {
-  padding: 1px 5px;
-  border: 1px solid var(--chatsr-line-soft);
-  border-radius: 2px;
-  background: var(--chatsr-surface-sunken);
-  color: var(--chatsr-text-secondary);
-  font-size: 13px;
-}
-
-.md-body pre {
-  padding: 11px 13px;
-  margin: 0.7em 0;
-  border: 1px solid var(--chatsr-line);
-  border-radius: var(--chatsr-r-control);
-  background: var(--chatsr-surface-sunken);
-}
-
-.md-body pre code {
-  border: none;
-  background: transparent;
-  padding: 0;
-  font-size: 13px;
-}
-
-.md-body blockquote {
-  margin: 0.7em 0;
-  padding: 5px 13px;
-  border-left: 2px solid var(--chatsr-line-strong);
-  border-radius: 0;
-  background: var(--chatsr-surface-sunken);
-  color: var(--chatsr-muted);
-}
-
-.md-body hr {
-  border-top: 1px solid var(--chatsr-line);
-  margin: 1.1em 0;
-}
-
-.md-body a {
-  color: var(--chatsr-accent);
-  text-decoration: none;
-  border-bottom: 1px solid rgba(46, 90, 68, 0.35);
-}
-
-.md-body a:hover {
-  color: var(--chatsr-accent-hover);
-}
-
-.md-body img {
-  border-radius: 4px;
-}
-
-.md-body table {
-  font-size: 13px;
-}
-
-.md-body th,
-.md-body td {
-  border: 1px solid var(--chatsr-line);
-  padding: 7px 10px;
-}
-
-.md-body th {
-  background: var(--chatsr-surface-sunken);
-  color: var(--chatsr-text-secondary);
-}
-
-.citations {
-  margin-top: 15px;
-  padding-top: 12px;
-  border-top: 1px solid var(--chatsr-line);
-}
-
-.block-label {
-  margin-right: 5px;
-  font-family: var(--chatsr-font-mono);
-  font-size: 11.5px;
-  font-weight: 500;
-  letter-spacing: 0.12em;
-  color: var(--chatsr-citation);
-  text-transform: uppercase;
-}
-
-.citations-title,
-.figures-title {
-  margin: 0 0 7px;
-  font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--chatsr-muted);
-}
-
-.citations ul {
-  gap: 0;
-}
-
-.citations li {
-  align-items: flex-start;
-  gap: 8px;
-  padding: 7px 4px;
-  border-bottom: 1px solid var(--chatsr-line-soft);
-  border-radius: 0;
-  background: transparent;
-  font-size: 13px;
-  line-height: 1.65;
-  color: var(--chatsr-text-secondary);
-}
-
-.citations li:last-child {
-  border-bottom: 0;
 }
 
 .citations li.clickable:hover {
   background: var(--chatsr-accent-wash);
-  box-shadow: none;
+  color: var(--chatsr-text);
 }
 
 .cite-index {
-  min-width: 17px;
-  height: 18px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
   margin-top: 1px;
-  border: 1px solid rgba(154, 97, 40, 0.32);
-  border-radius: 2px;
-  background: var(--chatsr-citation-soft);
-  color: var(--chatsr-citation);
-  font-family: var(--chatsr-font-display);
-  font-size: 12px;
-  font-weight: 500;
+  border-radius: 999px;
+  background: var(--chatsr-accent-soft);
+  color: var(--chatsr-on-accent-soft);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.cite-text {
+  min-width: 0;
+  flex: 1;
 }
 
 .cite-hint {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   margin-left: auto;
-  font-family: var(--chatsr-font-mono);
-  font-size: 11.5px;
-  letter-spacing: 0.03em;
-  color: var(--chatsr-accent);
-  opacity: 0.75;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--chatsr-accent-hover);
 }
 
+/* Figures */
 .figure-list {
-  margin-top: 15px;
-  padding-top: 12px;
-  border-top: 1px solid var(--chatsr-line);
+  margin-top: 18px;
+}
+
+.figure-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: 12px;
 }
 
-.data-sources {
-  margin-top: 15px;
-  padding-top: 12px;
-  border-top: 1px solid var(--chatsr-line);
-}
-
 .figure-item {
-  padding: 8px;
-  border: 1px solid var(--chatsr-line);
-  border-radius: var(--chatsr-r-control);
-  background: var(--chatsr-surface);
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--chatsr-line-soft);
+  border-radius: 16px;
+  background: var(--chatsr-surface-subtle);
 }
 
-.figure-item img {
-  border-radius: 2px;
-}
-
-.figure-item figcaption {
-  margin-top: 7px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--chatsr-muted);
-}
-
-/* 配图点击放大 */
 .figure-thumb {
   position: relative;
   display: block;
   width: 100%;
   padding: 0;
   border: 0;
-  border-radius: 2px;
-  background: transparent;
+  border-radius: 10px;
+  background: #ffffff;
   cursor: zoom-in;
   overflow: hidden;
 }
 
-.figure-thumb:focus-visible {
-  outline: 2px solid var(--chatsr-accent);
-  outline-offset: 2px;
+.figure-item img {
+  display: block;
+  width: 100%;
+  max-height: 320px;
+  object-fit: contain;
+  background: #ffffff;
+}
+
+.figure-item figcaption {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--chatsr-muted);
 }
 
 .figure-zoom {
@@ -1470,13 +1029,11 @@ async function copyMarkdown() {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 8px;
+  padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(15, 23, 32, 0.12);
-  background: rgba(255, 255, 255, 0.9);
-  color: #3f4a52;
+  background: rgba(31, 31, 31, 0.72);
+  color: #ffffff;
   font-size: 11.5px;
-  line-height: 1.5;
   opacity: 0;
   transition: opacity 0.15s ease;
   pointer-events: none;
@@ -1487,6 +1044,86 @@ async function copyMarkdown() {
   opacity: 1;
 }
 
+/* Action bar under assistant prose (Gemini subtle left-aligned icons) */
+.bubble-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 16px;
+}
+
+.bubble.user .bubble-tools {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--chatsr-muted);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.tool-btn:hover {
+  background: var(--chatsr-surface-muted);
+  color: var(--chatsr-text);
+}
+
+.tool-btn.is-danger:hover {
+  background: #fce8e6;
+  color: var(--chatsr-danger);
+}
+
+/* Follow-up chips */
+.followup-list {
+  margin-top: 20px;
+}
+
+.followup-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--chatsr-muted);
+}
+
+.followup-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.followup-chip {
+  padding: 10px 16px;
+  border: 1px solid var(--chatsr-line-soft);
+  border-radius: 999px;
+  background: var(--chatsr-surface-muted);
+  color: var(--chatsr-text);
+  font-size: 14px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.followup-chip:hover {
+  background: var(--chatsr-accent-wash);
+  border-color: #a8c7fa;
+  color: var(--chatsr-accent-hover);
+}
+
+/* Lightbox */
 .figure-lightbox {
   position: fixed;
   inset: 0;
@@ -1494,24 +1131,22 @@ async function copyMarkdown() {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px 32px 26px;
-  background: rgba(15, 19, 23, 0.84);
-  animation: lightbox-in 0.16s ease;
+  padding: 32px;
+  background: rgba(15, 23, 42, 0.84);
+  backdrop-filter: blur(4px);
 }
 
 .lightbox-stage {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  margin: 0;
-  width: fit-content;
+  gap: 8px;
   max-width: min(96vw, 1560px);
   max-height: 90vh;
-  padding: 10px;
-  border-radius: 10px;
+  padding: 12px;
+  border-radius: 20px;
   background: #ffffff;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
 }
 
 .lightbox-canvas {
@@ -1520,16 +1155,14 @@ async function copyMarkdown() {
   overflow: hidden;
   max-width: min(96vw, 1500px);
   max-height: calc(90vh - 96px);
-  border-radius: 3px;
+  border-radius: 12px;
 }
 
 .lightbox-view {
-  display: block;
   transform-origin: center center;
   will-change: transform;
   touch-action: none;
   user-select: none;
-  cursor: default;
 }
 
 .lightbox-view--zoom {
@@ -1545,7 +1178,6 @@ async function copyMarkdown() {
   max-width: min(96vw, 1500px);
   max-height: calc(90vh - 96px);
   object-fit: contain;
-  border-radius: 3px;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -1556,246 +1188,117 @@ async function copyMarkdown() {
   justify-content: space-between;
   gap: 16px;
   width: 100%;
-  min-width: 0;
 }
 
 .lightbox-stage figcaption {
-  flex: 1 1 auto;
+  flex: 1;
   min-width: 0;
-  max-width: 700px;
-  padding: 0 6px 2px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: #47525a;
-  text-align: left;
+  font-size: 13px;
+  color: var(--chatsr-text-secondary);
 }
 
 .lightbox-tools {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid #e3e8ec;
+  gap: 4px;
+  padding: 3px;
   border-radius: 999px;
-  background: #f7f9fa;
+  background: var(--chatsr-surface-muted);
 }
 
 .lightbox-tool {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #4a565e;
+  color: var(--chatsr-text-secondary);
   cursor: pointer;
 }
 
 .lightbox-tool:hover:not(:disabled) {
-  background: #e8edf1;
+  background: #dfe5ee;
 }
 
 .lightbox-tool:disabled {
-  color: #bcc4ca;
+  opacity: 0.4;
   cursor: default;
 }
 
 .lightbox-zoom,
 .lightbox-count {
   font-family: var(--chatsr-font-mono);
-  font-size: 11.5px;
-  color: #6b7680;
+  font-size: 12px;
+  color: var(--chatsr-muted);
+  padding: 0 4px;
 }
 
-.lightbox-zoom {
-  min-width: 34px;
-  text-align: center;
-}
-
-.lightbox-count {
-  min-width: 32px;
-  padding-left: 6px;
-  text-align: center;
-}
-
-.lightbox-nav {
+.lightbox-nav,
+.lightbox-close {
   position: fixed;
-  top: 50%;
-  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
   padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
   cursor: pointer;
   transition: background 0.15s ease;
 }
 
-.lightbox-nav:hover {
-  background: rgba(255, 255, 255, 0.26);
+.lightbox-nav:hover,
+.lightbox-close:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.lightbox-nav {
+  top: 50%;
+  transform: translateY(-50%);
 }
 
 .lightbox-nav--prev {
-  left: 18px;
+  left: 20px;
 }
 
 .lightbox-nav--next {
-  right: 18px;
+  right: 20px;
 }
 
 .lightbox-close {
-  position: fixed;
-  top: 16px;
-  right: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-  cursor: pointer;
-  transition:
-    background 0.15s ease,
-    border-color 0.15s ease;
+  top: 18px;
+  right: 20px;
 }
 
-.lightbox-close:hover {
-  background: rgba(255, 255, 255, 0.26);
-  border-color: rgba(255, 255, 255, 0.4);
-}
-
-@keyframes lightbox-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-.bubble.user .md-body {
-  color: var(--chatsr-on-accent);
-}
-
-.bubble.user .md-body strong {
-  color: #ffffff;
-}
-
-.bubble.user .md-body code {
-  border-color: rgba(255, 255, 255, 0.2);
-  background: rgba(255, 255, 255, 0.13);
-  color: #f5fbf7;
-}
-
-.bubble.user .md-body pre {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.bubble.user .md-body h1,
-.bubble.user .md-body h2,
-.bubble.user .md-body h3,
-.bubble.user .md-body h4 {
-  color: #ffffff;
-}
-
-.bubble.user .md-body blockquote {
-  border-left-color: rgba(255, 255, 255, 0.32);
-  background: rgba(255, 255, 255, 0.09);
-  color: rgba(255, 255, 255, 0.78);
-}
-
-.bubble-attachment {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  margin-bottom: 10px;
-  padding: 7px 9px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.bubble-attachment-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.14);
-  flex: none;
-}
-
-.bubble-attachment-text {
-  min-width: 0;
-}
-
-.bubble-attachment-name {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 1.5;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bubble-attachment-meta {
-  margin: 1px 0 0;
-  font-size: 12.5px;
-  line-height: 1.5;
-  opacity: 0.72;
-}
-
-@media (max-width: 900px) {
+@media (max-width: 720px) {
   .bubble-row {
-    gap: 8px;
-    margin-bottom: 20px;
+    gap: 10px;
+    margin-bottom: 24px;
   }
 
   .bubble-avatar {
-    width: 25px;
-    height: 27px;
-    font-size: 11.5px;
+    position: static;
+    width: 24px;
+    height: 24px;
+    margin-top: 2px;
   }
 
-  .bubble {
-    max-width: 100%;
-    padding: 12px 14px;
-    font-size: 14px;
+  .gemini-avatar-spark {
+    width: 20px;
+    height: 20px;
   }
 
   .bubble.user {
-    max-width: 92%;
-  }
-
-  .md-body {
-    font-size: 14px;
-  }
-
-  .md-body h1 {
-    font-size: 17px;
-  }
-
-  .md-body h2 {
-    font-size: 16px;
-  }
-
-  .md-body h3 {
+    max-width: 90%;
+    padding: 10px 15px;
     font-size: 14.5px;
   }
 }

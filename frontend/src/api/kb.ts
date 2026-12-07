@@ -74,7 +74,7 @@ export interface KbRepairResult {
   indexed_pending?: number;
   reindexed?: number;
   removed_orphan_vector_docs?: number;
-  report?: Record<string, unknown>;
+  report?: KbIndexReport;
   actions?: { action: string; status: string; detail?: string }[];
 }
 

@@ -1,15 +1,22 @@
 import { reactive } from "vue";
 
-import type { ChatMessage, CorpusFile, SessionItem } from "./types";
+import type {
+  ChatMessage,
+  CorpusBootstrapStatus,
+  CorpusFile,
+  SessionItem,
+  SessionMemory,
+} from "./types";
 import type { GenerationLimits } from "./api/system";
 
-export type PageKey = "chat" | "settings" | "llm" | "kb" | "agents";
+export type PageKey = "chat" | "settings" | "llm" | "kb";
 
 export interface UiStatus {
   modelLoaded: boolean;
   chunkCount: number | string;
   corpusCount: number;
   indexPersisted: boolean;
+  bootstrap: CorpusBootstrapStatus | null;
 }
 
 interface UiState {
@@ -25,11 +32,15 @@ interface UiState {
   yearTo: number | null;
   favoriteOnly: boolean;
   kbRetrievalEnabled: boolean;
+  deepMode: boolean;
   maxLength: number;
   contextLen: number;
   temperature: number;
   limits: GenerationLimits | null;
   streaming: boolean;
+  sidebarCollapsed: boolean;
+  mobileSidebarOpen: boolean;
+  newChatSignal: number;
   status: UiStatus;
 }
 
@@ -66,12 +77,22 @@ export const ui = reactive<UiState>({
   yearTo: null,
   favoriteOnly: false,
   kbRetrievalEnabled: saved.kbRetrievalEnabled ?? true,
+  deepMode: false,
   maxLength: saved.maxLength ?? 1024,
   contextLen: saved.contextLen ?? 10240,
   temperature: saved.temperature ?? 0.3,
   limits: null,
   streaming: false,
-  status: { modelLoaded: false, chunkCount: 0, corpusCount: 0, indexPersisted: false },
+  sidebarCollapsed: false,
+  mobileSidebarOpen: false,
+  newChatSignal: 0,
+  status: {
+    modelLoaded: false,
+    chunkCount: 0,
+    corpusCount: 0,
+    indexPersisted: false,
+    bootstrap: null,
+  },
 });
 
 export function persistSettings(): void {
@@ -96,6 +117,20 @@ export function resetScopeToDefault(): void {
   ui.favoriteOnly = false;
 }
 
+export function applySessionMemory(memory?: SessionMemory): void {
+  const scope = memory?.scope;
+  if (!scope || !Object.keys(scope).length) {
+    // 旧会话没有结构化记忆时回到全库检索，避免沿用上一个会话的检索范围
+    resetScopeToDefault();
+    return;
+  }
+  ui.selectedPaths = [...(scope.selected_doc_paths ?? [])];
+  ui.scopeTagsText = (scope.tags ?? []).join("，");
+  ui.yearFrom = scope.year_from ?? null;
+  ui.yearTo = scope.year_to ?? null;
+  ui.favoriteOnly = Boolean(scope.favorite_only);
+}
+
 export function scopeTags(): string[] {
   return ui.scopeTagsText
     .split(/[,，、\s]+/)
@@ -107,7 +142,7 @@ export function hasScopeFilter(): boolean {
   return scopeTags().length > 0 || ui.yearFrom !== null || ui.yearTo !== null || ui.favoriteOnly;
 }
 
-const PAGES: PageKey[] = ["chat", "settings", "llm", "kb", "agents"];
+const PAGES: PageKey[] = ["chat", "settings", "llm", "kb"];
 
 export function currentPageFromHash(): PageKey {
   const hash = window.location.hash.replace(/^#\/?/, "").split("?")[0];
@@ -116,6 +151,7 @@ export function currentPageFromHash(): PageKey {
 
 export function navigate(page: PageKey): void {
   ui.page = page;
+  ui.mobileSidebarOpen = false;
   const target = `#/${page}`;
   if (window.location.hash !== target) window.location.hash = target;
 }

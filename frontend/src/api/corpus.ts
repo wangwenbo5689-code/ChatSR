@@ -17,8 +17,11 @@ export async function fetchCorpusFiles() {
 export async function uploadFiles(files: File[]) {
   const form = new FormData();
   files.forEach((file) => form.append("files", file, file.name));
-  return sendForm<{ ok?: boolean; added?: number; skipped?: number; detail?: string }>(
-    "/api/upload",
-    form,
-  );
+  return sendForm<{
+    ok?: boolean;
+    added?: number;
+    skipped?: number;
+    message?: string;
+    detail?: string;
+  }>("/api/upload", form);
 }

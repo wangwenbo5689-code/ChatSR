@@ -1,11 +1,12 @@
-import { describe, expect, it } from "vitest";
-import { buildChatForm, dispatchFrame, type StreamHandlers } from "./chat";
+import { describe, expect, it, vi } from "vitest";
+import { buildChatForm, dispatchFrame, streamChat, type StreamHandlers } from "./chat";
 
 function recorder() {
   const calls: Array<[string, unknown]> = [];
   const handlers: StreamHandlers = {
     onStart: (event) => calls.push(["start", event]),
     onProgress: (text) => calls.push(["progress", text]),
+    onComparison: (matrix) => calls.push(["comparison", matrix]),
     onDelta: (text) => calls.push(["delta", text]),
     onDone: (event) => calls.push(["done", event]),
     onError: (text) => calls.push(["error", text]),
@@ -36,6 +37,17 @@ describe("dispatchFrame", () => {
     dispatchFrame("data: not-json", handlers);
     dispatchFrame("", handlers);
     expect(calls).toEqual([]);
+  });
+
+  it("routes comparison frames to onComparison handler", () => {
+    const { calls, handlers } = recorder();
+    dispatchFrame(
+      'data: {"type":"comparison","data":{"agent":"comparison","documents":[],"rows":[]}}',
+      handlers,
+    );
+    expect(calls).toEqual([
+      ["comparison", { agent: "comparison", documents: [], rows: [] }],
+    ]);
   });
 
   it("progress handler is optional", () => {
@@ -69,5 +81,73 @@ describe("buildChatForm", () => {
     expect(form.has("scope_year_to")).toBe(false);
     expect(form.has("attachment_id")).toBe(false);
     expect(form.get("kb_retrieval_enabled")).toBe("true");
+  });
+
+  it("serializes compareMode and comparisonAspects when explicitly triggered", () => {
+    const form = buildChatForm({
+      message: "横向对比",
+      sessionId: "s2",
+      maxLength: 512,
+      contextLen: 2048,
+      temperature: 0.2,
+      selectedDocPaths: ["a.pdf", "b.pdf"],
+      scopeTags: [],
+      yearFrom: null,
+      yearTo: null,
+      favoriteOnly: false,
+      kbRetrievalEnabled: true,
+      compareMode: true,
+      comparisonAspects: ["method", "result"],
+    });
+    expect(form.get("compare_mode")).toBe("true");
+    expect(form.get("comparison_aspects_json")).toBe(JSON.stringify(["method", "result"]));
+  });
+});
+
+describe("streamChat", () => {
+  it("parses SSE frames delimited by CRLF as well as LF", async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      'data: {"type":"delta","content":"Hello"}\r\n\r\n',
+      'data: {"type":"done","sources":[]}\r\n\r\n',
+    ];
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(body, { status: 200 }));
+
+    const { calls, handlers } = recorder();
+    try {
+      await streamChat(
+        {
+          message: "hi",
+          sessionId: "s1",
+          maxLength: 512,
+          contextLen: 2048,
+          temperature: 0.2,
+          selectedDocPaths: [],
+          scopeTags: [],
+          yearFrom: null,
+          yearTo: null,
+          favoriteOnly: false,
+          kbRetrievalEnabled: true,
+          attachmentId: null,
+        },
+        handlers,
+        new AbortController().signal,
+      );
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    expect(calls).toEqual([
+      ["delta", "Hello"],
+      ["done", { type: "done", sources: [] }],
+    ]);
   });
 });

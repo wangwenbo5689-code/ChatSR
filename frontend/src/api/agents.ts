@@ -3,6 +3,7 @@
  * 两个 Agent 都只读当前 Chroma 章节/元素索引，返回的全部是抽取式证据，前端只做呈现。
  */
 import { getJson, sendJson } from "./http";
+import type { ChatSourceBbox } from "../types";
 
 export interface AgentAspect {
   key: string;
@@ -10,6 +11,7 @@ export interface AgentAspect {
 }
 
 export interface AgentEvidence {
+  doc_hash?: string;
   text: string;
   matched_terms: string[];
   section_id: string;
@@ -19,6 +21,7 @@ export interface AgentEvidence {
   page_end: number | null;
   citation: string;
   kind?: string;
+  bboxes?: ChatSourceBbox[];
 }
 
 export interface ReadingNote extends AgentEvidence {
@@ -156,6 +159,8 @@ export interface ComparisonResult {
   conflict_cells: { aspect: string; doc_hash: string; title: string }[];
   conflict_aspects: (ComparisonRow["conflict"] & { aspect?: string; label?: string })[];
   synthesis_markdown: string;
+  synthesis_mode?: "llm" | "extractive";
+  cached?: boolean;
   status: "complete" | "partial" | "insufficient";
 }
 
@@ -171,6 +176,7 @@ export interface ComparisonPayload {
   aspects?: string[];
   question?: string;
   max_chars_per_section?: number;
+  use_cache?: boolean;
 }
 
 export async function fetchAgentAspects(): Promise<AgentAspect[]> {
@@ -184,4 +190,88 @@ export function runReadingAgent(payload: ReadingPayload) {
 
 export function runComparisonAgent(payload: ComparisonPayload) {
   return sendJson<ComparisonResult>("/api/agents/comparison", "POST", payload);
+}
+
+export interface ComparisonStreamHandlers {
+  onMatrix?: (result: ComparisonResult) => void;
+  onDelta?: (content: string) => void;
+  onDone?: (payload: {
+    synthesis_mode: "llm" | "extractive";
+    synthesis_markdown: string;
+    cached?: boolean;
+  }) => void;
+  onError?: (message: string) => void;
+}
+
+export async function streamComparisonAgent(
+  payload: ComparisonPayload,
+  handlers: ComparisonStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const response = await fetch("/api/agents/comparison/stream", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!response.ok || !response.body) {
+    let detail = `对比请求失败 (${response.status})`;
+    try {
+      const body = (await response.json()) as { detail?: string };
+      if (body.detail) detail = body.detail;
+    } catch {
+      /* 非 JSON 错误体忽略 */
+    }
+    throw new Error(detail);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+
+  const dispatchBlock = (rawBlock: string) => {
+    const dataLines = rawBlock
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim());
+    if (!dataLines.length) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const type = parsed.type;
+    if (type === "matrix" && parsed.data) {
+      handlers.onMatrix?.(parsed.data as ComparisonResult);
+    } else if (type === "delta" && typeof parsed.content === "string") {
+      handlers.onDelta?.(parsed.content);
+    } else if (type === "done") {
+      handlers.onDone?.({
+        synthesis_mode: parsed.synthesis_mode === "llm" ? "llm" : "extractive",
+        synthesis_markdown: String(parsed.synthesis_markdown || ""),
+        cached: Boolean(parsed.cached),
+      });
+    } else if (type === "error") {
+      handlers.onError?.(String(parsed.message || "流式综合失败"));
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+    let idx = buffer.indexOf("\n\n");
+    while (idx !== -1) {
+      const block = buffer.slice(0, idx);
+      buffer = buffer.slice(idx + 2);
+      dispatchBlock(block);
+      idx = buffer.indexOf("\n\n");
+    }
+  }
+  buffer += decoder.decode().replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  if (buffer.trim()) {
+    dispatchBlock(buffer);
+  }
 }

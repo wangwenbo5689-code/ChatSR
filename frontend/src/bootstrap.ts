@@ -9,6 +9,7 @@ export async function refreshStatus(): Promise<void> {
     const health = await fetchHealth();
     ui.status.modelLoaded = health.checks.model_loaded;
     ui.status.chunkCount = health.details.chunk_count ?? 0;
+    ui.status.bootstrap = health.details.corpus_bootstrap ?? null;
   } catch {
     ui.status.modelLoaded = false;
   }

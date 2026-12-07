@@ -1,0 +1,232 @@
+/* 共享 Markdown / KaTeX 正文排版（Gemini 风格宽舒阅读排版） */
+.md-body {
+  font-size: 17px;
+  line-height: 1.88;
+  color: var(--chatsr-text);
+  overflow-wrap: anywhere;
+}
+
+.md-math {
+  white-space: nowrap;
+  vertical-align: baseline;
+}
+
+.md-math-display-inline {
+  display: block;
+  white-space: normal;
+  margin: 0.7em 0;
+  padding: 4px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.md-math-block {
+  display: block;
+  margin: 0.9em 0;
+  padding: 6px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  text-align: center;
+}
+
+.md-math-block .katex-display {
+  margin: 0.45em 0;
+}
+
+.md-tex {
+  white-space: nowrap;
+}
+
+.md-tex-radicand {
+  border-top: 1px solid currentColor;
+}
+
+.md-body p {
+  margin: 0 0 1.05em;
+}
+
+.md-body p:last-child {
+  margin-bottom: 0;
+}
+
+.md-body h1,
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  margin: 1.35em 0 0.6em;
+  font-family: var(--chatsr-font-display);
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+  color: var(--chatsr-text);
+}
+
+.md-body h1:first-child,
+.md-body h2:first-child,
+.md-body h3:first-child {
+  margin-top: 0;
+}
+
+.md-body h1 {
+  font-size: 24px;
+}
+
+.md-body h2 {
+  font-size: 21px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--chatsr-line-soft);
+}
+
+.md-body h3 {
+  font-size: 18.5px;
+}
+
+.md-body h4,
+.md-body h5,
+.md-body h6 {
+  font-size: 17px;
+}
+
+.md-body strong {
+  font-weight: 600;
+  color: var(--chatsr-text);
+}
+
+.md-body em {
+  font-style: italic;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 0.4em 0 0.9em;
+  padding-left: 1.55em;
+}
+
+.md-body li {
+  margin-bottom: 0.45em;
+}
+
+.md-body li > p {
+  margin: 0;
+}
+
+.md-body code {
+  padding: 2px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--chatsr-surface-muted);
+  color: #0b57d0;
+  font-size: 14.5px;
+  font-family: var(--chatsr-font-mono);
+}
+
+.md-body pre {
+  padding: 18px 22px;
+  margin: 1.05em 0;
+  border: 1px solid var(--chatsr-line-soft);
+  border-radius: 18px;
+  background: var(--chatsr-surface-muted);
+  overflow-x: auto;
+  line-height: 1.7;
+}
+
+.md-body pre code {
+  border: none;
+  background: transparent;
+  color: var(--chatsr-text);
+  padding: 0;
+  font-size: 14.5px;
+}
+
+.md-body blockquote {
+  margin: 0.9em 0;
+  padding: 10px 16px;
+  border-left: 3px solid var(--chatsr-accent);
+  border-radius: 0 12px 12px 0;
+  background: var(--chatsr-surface-subtle);
+  color: var(--chatsr-text-secondary);
+}
+
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--chatsr-line-soft);
+  margin: 1.3em 0;
+}
+
+.md-body a {
+  color: var(--chatsr-accent-hover);
+  text-decoration: none;
+  border-bottom: 1px solid rgba(26, 115, 232, 0.32);
+  transition: color 0.16s ease, border-color 0.16s ease;
+}
+
+.md-body a:hover {
+  color: var(--chatsr-accent);
+  border-bottom-color: var(--chatsr-accent);
+}
+
+.md-body img {
+  max-width: 100%;
+  border-radius: 12px;
+  display: block;
+  margin: 0.8em 0;
+}
+
+.md-table {
+  overflow-x: auto;
+  margin: 0.9em 0;
+  border: 1px solid var(--chatsr-line-soft);
+  border-radius: 14px;
+}
+
+.md-body table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-size: 14.5px;
+}
+
+.md-body th,
+.md-body td {
+  border-bottom: 1px solid var(--chatsr-line-soft);
+  border-right: 1px solid var(--chatsr-line-soft);
+  padding: 11px 15px;
+  text-align: left;
+}
+
+.md-body th:last-child,
+.md-body td:last-child {
+  border-right: 0;
+}
+
+.md-body tr:last-child td {
+  border-bottom: 0;
+}
+
+.md-body th {
+  background: var(--chatsr-surface-muted);
+  color: var(--chatsr-text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+@media (max-width: 900px) {
+  .md-body {
+    font-size: 15.5px;
+    line-height: 1.8;
+  }
+
+  .md-body h1 {
+    font-size: 21px;
+  }
+
+  .md-body h2 {
+    font-size: 18.5px;
+  }
+
+  .md-body h3 {
+    font-size: 16.5px;
+  }
+}

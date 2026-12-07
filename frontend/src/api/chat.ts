@@ -2,6 +2,7 @@
  * 流式问答客户端：/api/chat/stream 返回 text/event-stream，
  * 帧格式为 `data: {json}\n\n`，事件类型 progress / start / delta / done / error。
  */
+import type { ComparisonResult } from "./agents";
 import type { ChatAttachmentInfo, ChatImage, ChatSource } from "../types";
 
 export interface ChatRequest {
@@ -16,13 +17,18 @@ export interface ChatRequest {
   yearTo: number | null;
   favoriteOnly: boolean;
   kbRetrievalEnabled: boolean;
+  deepMode?: boolean;
+  compareMode?: boolean;
+  comparisonAspects?: string[];
   attachmentId?: string | null;
 }
 
 export interface StreamHandlers {
   onStart?: (event: { query_id: string; intent: string }) => void;
-  /** 精读等长任务在首字前推送的阶段说明，如“正在精读 3.4 Simplified training objective”。 */
+  /** 精读/对比等长任务在首字前推送的阶段说明。 */
   onProgress?: (text: string) => void;
+  /** 多文献对比 Agent 秒出的六维证据矩阵。 */
+  onComparison?: (matrix: ComparisonResult) => void;
   onDelta: (text: string) => void;
   onDone: (event: {
     abstained?: boolean;
@@ -30,6 +36,8 @@ export interface StreamHandlers {
     intent?: string;
     images?: ChatImage[];
     sources?: ChatSource[];
+    followups?: string[];
+    comparison?: ComparisonResult;
   }) => void;
   onError: (message: string) => void;
 }
@@ -47,6 +55,11 @@ export function buildChatForm(request: ChatRequest): FormData {
   if (request.yearTo !== null) form.append("scope_year_to", String(request.yearTo));
   form.append("scope_favorite_only", request.favoriteOnly ? "true" : "false");
   form.append("kb_retrieval_enabled", request.kbRetrievalEnabled ? "true" : "false");
+  form.append("deep_mode", request.deepMode ? "true" : "false");
+  if (request.compareMode) form.append("compare_mode", "true");
+  if (request.comparisonAspects?.length) {
+    form.append("comparison_aspects_json", JSON.stringify(request.comparisonAspects));
+  }
   if (request.attachmentId) form.append("attachment_id", request.attachmentId);
   return form;
 }
@@ -96,6 +109,8 @@ export function dispatchFrame(frame: string, handlers: StreamHandlers) {
     handlers.onDelta(String(payload.content ?? ""));
   } else if (payload.type === "progress") {
     handlers.onProgress?.(String(payload.content ?? ""));
+  } else if (payload.type === "comparison" && payload.data) {
+    handlers.onComparison?.(payload.data as ComparisonResult);
   } else if (payload.type === "start") {
     handlers.onStart?.(payload as any);
   } else if (payload.type === "done") {
@@ -141,11 +156,11 @@ export async function streamChat(
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
 
-    let boundary = buffer.indexOf("\n\n");
-    while (boundary !== -1) {
-      dispatchFrame(buffer.slice(0, boundary), handlers);
-      buffer = buffer.slice(boundary + 2);
-      boundary = buffer.indexOf("\n\n");
+    let match = /\r?\n\r?\n/.exec(buffer);
+    while (match !== null) {
+      dispatchFrame(buffer.slice(0, match.index), handlers);
+      buffer = buffer.slice(match.index + match[0].length);
+      match = /\r?\n\r?\n/.exec(buffer);
     }
   }
   if (buffer.trim()) dispatchFrame(buffer, handlers);

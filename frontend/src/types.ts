@@ -1,3 +1,5 @@
+import type { ComparisonResult } from "./api/agents";
+
 export interface SessionItem {
   id: string;
   title: string;
@@ -12,14 +14,26 @@ export interface ChatImage {
   doc_title?: string;
 }
 
+export interface ChatSourceBbox {
+  page: number;
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+  coord_origin?: string;
+}
+
 export interface ChatSource {
   index: number;
   source: string;
+  doc_hash?: string;
   doc_title: string;
   section_title: string;
   page: number | null;
   element_type?: string;
   text: string;
+  bboxes?: ChatSourceBbox[];
+  ref_indexes?: number[];
 }
 
 export interface ChatAttachmentInfo {
@@ -48,6 +62,8 @@ export interface ChatMessage {
   status?: string;
   images?: ChatImage[];
   sources?: ChatSource[];
+  followups?: string[];
+  comparison?: ComparisonResult;
   attachment?: ChatMessageAttachment;
 }
 
@@ -81,6 +97,15 @@ export interface CorpusFile {
   updated_at: number;
 }
 
+export interface CorpusBootstrapStatus {
+  state: "idle" | "running" | "done" | "error";
+  total_files: number;
+  processed_files: number;
+  current_file: string;
+  failed_files: number;
+  error: string;
+}
+
 export interface HealthResponse {
   ok: boolean;
   checks: {
@@ -88,7 +113,10 @@ export interface HealthResponse {
     corpus_service_ok: boolean;
     session_store_ok: boolean;
   };
-  details: { chunk_count?: number | string };
+  details: {
+    chunk_count?: number | string;
+    corpus_bootstrap?: CorpusBootstrapStatus;
+  };
 }
 
 export interface EmbeddingStatus {
