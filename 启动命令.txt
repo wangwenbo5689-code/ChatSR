@@ -4,8 +4,16 @@ ChatSR 启动说明（Windows / cmd.exe）
 
 重要参数已集中到项目根目录的 config.ini 文件，改配置无需改代码。
 
-# 1) 设置 DeepSeek API 密钥（推荐用环境变量，避免写进文件泄露）
+# 1) 设置 API 密钥（推荐用环境变量，避免写进文件泄露）
+#    - DeepSeek 用于对话生成；硅基流动（SiliconFlow）用于 BGE-M3 向量 + BGE-Reranker-v2-M3 重排（0 显存占用）
 set DEEPSEEK_API_KEY=sk-你的DeepSeek密钥
+set SILICONFLOW_API_KEY=sk-你的硅基流动密钥
+#    PowerShell 写法：
+#    $env:DEEPSEEK_API_KEY="sk-你的DeepSeek密钥"
+#    $env:SILICONFLOW_API_KEY="sk-你的硅基流动密钥"
+#
+# 1B) 可选：预下载纯离线 FP16 同模型兜底（断网自动切换，共用同一份 chroma_bgem3 索引）：
+#    .venv\Scripts\python.exe scripts\prefetch_models.py --skip-docling --embedding bge-m3 --rerank jina-reranker-v2-base-multilingual
 
 # 2) 进入项目目录
 cd /d E:\chatSR\projects\ChatSR\ChatSR-main
