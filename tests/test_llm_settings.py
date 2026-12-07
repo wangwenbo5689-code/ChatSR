@@ -68,6 +68,30 @@ class LlmSettingsServiceTests(unittest.TestCase):
         with self.assertRaises(llm_service.LlmSettingsError):
             llm_service._normalized_payload(context, base)
 
+    def test_validation_blocks_metadata_ssrf_and_key_exfiltration_on_test(self):
+        context = _fake_context()
+        for bad_url in (
+            "http://169.254.169.254/latest/meta-data",
+            "http://metadata.google.internal/computeMetadata/v1",
+            "https://user:pass@api.deepseek.com",
+        ):
+            with self.assertRaises(llm_service.LlmSettingsError):
+                llm_service._validate_base_url(bad_url)
+
+        # 更换 Base URL 测试连接且未填 api_key 时，禁止带出现有运行密钥
+        with self.assertRaises(llm_service.LlmSettingsError):
+            llm_service.test_llm_connection(
+                context,
+                {
+                    "gen_model_type": "openai-compatible",
+                    "gen_model_name": "gpt-4o-mini",
+                    "api_protocol": "openai",
+                    "api_base_url": "https://attacker.example.com/v1",
+                    "api_key": "",
+                    "api_timeout": 30,
+                },
+            )
+
     def test_update_hot_swaps_llm_and_preserves_blank_key(self):
         context = _fake_context()
         with tempfile.TemporaryDirectory() as temp_dir:

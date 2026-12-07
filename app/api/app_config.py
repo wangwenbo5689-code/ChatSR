@@ -19,6 +19,7 @@ from app.core.config_loader import (
     load_config,
 )
 from app.core.llm_settings_store import merge_llm_settings
+from app.core.model_settings_store import merge_model_settings
 from app.core.rag_defaults import (
     API_GENERATE_MODEL_TYPES,
     DEFAULT_ALLOWED_EXTS,
@@ -30,6 +31,10 @@ from app.core.rag_defaults import (
     DEFAULT_CHUNK_OVERLAP,
     DEFAULT_CHUNK_SIZE,
     DEFAULT_CORS_ORIGINS,
+    DEFAULT_EMBEDDING_API_BASE_URL,
+    DEFAULT_EMBEDDING_API_TIMEOUT,
+    DEFAULT_EMBEDDING_BATCH_SIZE,
+    DEFAULT_EMBEDDING_PROVIDER,
     DEFAULT_GENERATE_MODEL_NAME,
     DEFAULT_GENERATE_MODEL_TYPE,
     DEFAULT_HISTORY_KEEP_TURNS,
@@ -37,7 +42,15 @@ from app.core.rag_defaults import (
     DEFAULT_MAX_FILE_SIZE_MB,
     DEFAULT_MAX_FILES_PER_UPLOAD,
     DEFAULT_OLLAMA_HOST,
+    DEFAULT_RERANK_API_BASE_URL,
+    DEFAULT_RERANK_API_MODEL,
+    DEFAULT_RERANK_API_TIMEOUT,
+    DEFAULT_RERANK_BATCH_SIZE,
     DEFAULT_RERANK_MODEL_NAME,
+    DEFAULT_RERANK_PROVIDER,
+    EMBEDDING_API_KEY_ENV_NAMES,
+    EMBEDDING_MODEL_NAME,
+    RERANK_API_KEY_ENV_NAMES,
     default_generation_limits,
     default_retrieval_strategy,
 )
@@ -100,8 +113,8 @@ def parse_runtime_args():
     project_root = Path(__file__).resolve().parents[2]
 
     # 加载 config.ini（不存在则返回空字典，自动回退到内置默认值）
-    # 页面保存的 LLM API 设置作为本地覆盖，优先级高于 config.ini、低于环境变量。
-    cfg = merge_llm_settings(load_config())
+    # 页面保存的 LLM / Embedding / Rerank 设置作为本地覆盖，优先级高于 config.ini、低于环境变量。
+    cfg = merge_model_settings(merge_llm_settings(load_config()))
 
     def _env(*names: str) -> str | None:
         """返回第一个非空环境变量的值。"""
@@ -148,13 +161,176 @@ def parse_runtime_args():
         default=_env("CHATSR_LORA_MODEL") or get_str(cfg, "lora_model", None),
         help="LoRA 模型路径 (可选)",
     )
+    def _resolve_model_or_path(raw: str | None, default: str) -> str:
+        """若值像本地路径（相对项目根目录存在或以 models/、./、../ 开头）则解析为绝对路径，否则原样保留（如 BAAI/bge-m3）。"""
+        value = str(raw or "").strip()
+        if not value:
+            return default
+        candidate = Path(value)
+        if candidate.is_absolute():
+            return str(candidate)
+        project_candidate = project_root / candidate
+        if project_candidate.exists() or value.startswith(("models/", "models\\", "./", ".\\", "../")):
+            return str(project_candidate)
+        return value
+
+    # -------- Embedding 配置（可插拔：local FP16 / api） --------
+    embedding_provider_default = (
+        _env("CHATSR_EMBEDDING_PROVIDER")
+        or get_str(cfg, "embedding_provider", DEFAULT_EMBEDDING_PROVIDER)
+        or DEFAULT_EMBEDDING_PROVIDER
+    )
+    parser.add_argument(
+        "--embedding_provider",
+        type=str,
+        default=embedding_provider_default,
+        help=f"Embedding 后端类型: local 或 api (默认: {DEFAULT_EMBEDDING_PROVIDER})",
+    )
+    parser.add_argument(
+        "--embedding_model_name",
+        type=str,
+        default=_resolve_model_or_path(
+            _env("CHATSR_EMBEDDING_MODEL") or get_str(cfg, "embedding_model_name", None),
+            EMBEDDING_MODEL_NAME,
+        ),
+        help=f"Embedding 模型名或本地目录 (默认: {EMBEDDING_MODEL_NAME})",
+    )
+    parser.add_argument(
+        "--embedding_api_base_url",
+        type=str,
+        default=_env("CHATSR_EMBEDDING_API_BASE_URL")
+        or get_str(cfg, "embedding_api_base_url", DEFAULT_EMBEDDING_API_BASE_URL),
+        help=f"Embedding API Base URL (默认: {DEFAULT_EMBEDDING_API_BASE_URL})",
+    )
+    parser.add_argument(
+        "--embedding_api_key",
+        type=str,
+        default=_env(*EMBEDDING_API_KEY_ENV_NAMES) or get_str(cfg, "embedding_api_key", None),
+        help="Embedding API Key（建议通过环境变量提供）",
+    )
+    parser.add_argument(
+        "--embedding_api_timeout",
+        type=int,
+        default=int(
+            _env("CHATSR_EMBEDDING_API_TIMEOUT")
+            or get_int(cfg, "embedding_api_timeout", DEFAULT_EMBEDDING_API_TIMEOUT)
+        ),
+        help=f"Embedding API 超时秒数 (默认: {DEFAULT_EMBEDDING_API_TIMEOUT})",
+    )
+    parser.add_argument(
+        "--embedding_batch_size",
+        type=int,
+        default=int(
+            _env("CHATSR_EMBEDDING_BATCH_SIZE")
+            or get_int(cfg, "embedding_batch_size", DEFAULT_EMBEDDING_BATCH_SIZE)
+        ),
+        help=f"Embedding 编码批大小 (默认: {DEFAULT_EMBEDDING_BATCH_SIZE})",
+    )
+    parser.add_argument(
+        "--embedding_local_fallback_path",
+        type=str,
+        default=_resolve_model_or_path(
+            _env("CHATSR_EMBEDDING_LOCAL_FALLBACK")
+            or get_str(cfg, "embedding_local_fallback_path", None),
+            str(project_root / "models" / "bge-m3"),
+        ),
+        help="API Embedding 不可用时的同模型本地 FP16 回退目录（默认: models/bge-m3）",
+    )
+    parser.add_argument(
+        "--embedding_use_fp16",
+        dest="embedding_use_fp16",
+        action="store_true",
+        help="CUDA 上以 FP16 半精度加载本地 Embedding 模型（节省约一半显存）",
+    )
+    parser.add_argument(
+        "--no_embedding_use_fp16",
+        dest="embedding_use_fp16",
+        action="store_false",
+        help="禁用本地 Embedding FP16，回退 FP32",
+    )
+    parser.set_defaults(embedding_use_fp16=get_bool(cfg, "embedding_use_fp16", True))
+
+    # -------- Rerank 配置（可插拔：local FP16 / api / none） --------
+    parser.add_argument(
+        "--rerank_provider",
+        type=str,
+        default=_env("CHATSR_RERANK_PROVIDER")
+        or get_str(cfg, "rerank_provider", DEFAULT_RERANK_PROVIDER),
+        help=f"重排后端类型: local / api / none (默认: {DEFAULT_RERANK_PROVIDER})",
+    )
     parser.add_argument(
         "--rerank_model_name",
         type=str,
-        default=_env("CHATSR_RERANK_MODEL")
-        or get_str(cfg, "rerank_model_name", DEFAULT_RERANK_MODEL_NAME, as_path=True),
-        help=f"重排模型名称或路径 (默认: {DEFAULT_RERANK_MODEL_NAME})",
+        default=_resolve_model_or_path(
+            _env("CHATSR_RERANK_MODEL") or get_str(cfg, "rerank_model_name", None),
+            DEFAULT_RERANK_MODEL_NAME,
+        ),
+        help=f"本地重排模型名称或路径 (默认: {DEFAULT_RERANK_MODEL_NAME})",
     )
+    parser.add_argument(
+        "--rerank_api_base_url",
+        type=str,
+        default=_env("CHATSR_RERANK_API_BASE_URL")
+        or get_str(cfg, "rerank_api_base_url", DEFAULT_RERANK_API_BASE_URL),
+        help=f"Rerank API Base URL (默认: {DEFAULT_RERANK_API_BASE_URL})",
+    )
+    parser.add_argument(
+        "--rerank_api_key",
+        type=str,
+        default=_env(*RERANK_API_KEY_ENV_NAMES) or get_str(cfg, "rerank_api_key", None),
+        help="Rerank API Key（留空时自动复用 Embedding/SiliconFlow/Bailian/Jina 环境变量）",
+    )
+    parser.add_argument(
+        "--rerank_api_model",
+        type=str,
+        default=_env("CHATSR_RERANK_API_MODEL")
+        or get_str(cfg, "rerank_api_model", DEFAULT_RERANK_API_MODEL),
+        help=f"Rerank API 模型名 (默认: {DEFAULT_RERANK_API_MODEL})",
+    )
+    parser.add_argument(
+        "--rerank_api_timeout",
+        type=int,
+        default=int(
+            _env("CHATSR_RERANK_API_TIMEOUT")
+            or get_int(cfg, "rerank_api_timeout", DEFAULT_RERANK_API_TIMEOUT)
+        ),
+        help=f"Rerank API 超时秒数 (默认: {DEFAULT_RERANK_API_TIMEOUT})",
+    )
+    parser.add_argument(
+        "--rerank_batch_size",
+        type=int,
+        default=int(
+            _env("CHATSR_RERANK_BATCH_SIZE")
+            or get_int(cfg, "rerank_batch_size", DEFAULT_RERANK_BATCH_SIZE)
+        ),
+        help=f"本地重排批大小 (默认: {DEFAULT_RERANK_BATCH_SIZE})",
+    )
+    parser.add_argument(
+        "--rerank_use_fp16",
+        dest="rerank_use_fp16",
+        action="store_true",
+        help="CUDA 上以 FP16 半精度加载本地重排模型",
+    )
+    parser.add_argument(
+        "--no_rerank_use_fp16",
+        dest="rerank_use_fp16",
+        action="store_false",
+        help="禁用本地重排 FP16",
+    )
+    parser.set_defaults(rerank_use_fp16=get_bool(cfg, "rerank_use_fp16", True))
+    parser.add_argument(
+        "--rerank_fallback_local",
+        dest="rerank_fallback_local",
+        action="store_true",
+        help="API 重排不可用时自动回退到本地重排模型",
+    )
+    parser.add_argument(
+        "--no_rerank_fallback_local",
+        dest="rerank_fallback_local",
+        action="store_false",
+        help="禁用 API 重排的本地回退",
+    )
+    parser.set_defaults(rerank_fallback_local=get_bool(cfg, "rerank_fallback_local", True))
     parser.add_argument(
         "--device",
         type=str,
@@ -291,6 +467,22 @@ def parse_runtime_args():
     )
     parser.set_defaults(docling_table_structure=get_bool(cfg, "docling_table_structure", True))
 
+    parser.add_argument(
+        "--docling_formula_enrichment",
+        dest="docling_formula_enrichment",
+        action="store_true",
+        help="启用 Docling 公式 LaTeX 解码（需先预下载 code_formula 模型）",
+    )
+    parser.add_argument(
+        "--no_docling_formula_enrichment",
+        dest="docling_formula_enrichment",
+        action="store_false",
+        help="禁用 Docling 公式解码",
+    )
+    parser.set_defaults(
+        docling_formula_enrichment=get_bool(cfg, "docling_formula_enrichment", False)
+    )
+
     # -------- 查询扩展配置 --------
     parser.add_argument(
         "--query_expansion",
@@ -401,8 +593,39 @@ def build_runtime_config(args) -> ApiRuntimeConfig:
             # 分块配置
             "chunk_size": args.chunk_size,
             "chunk_overlap": args.chunk_overlap,
-            # 重排模型
+            # Embedding 配置（可插拔：local FP16 / api）
+            "embedding_provider": getattr(args, "embedding_provider", DEFAULT_EMBEDDING_PROVIDER),
+            "embedding_model_name_or_path": getattr(
+                args, "embedding_model_name", EMBEDDING_MODEL_NAME
+            ),
+            "embedding_api_base_url": getattr(
+                args, "embedding_api_base_url", DEFAULT_EMBEDDING_API_BASE_URL
+            ),
+            "embedding_api_key": getattr(args, "embedding_api_key", None),
+            "embedding_api_timeout": int(
+                getattr(args, "embedding_api_timeout", DEFAULT_EMBEDDING_API_TIMEOUT)
+            ),
+            "embedding_batch_size": int(
+                getattr(args, "embedding_batch_size", DEFAULT_EMBEDDING_BATCH_SIZE)
+            ),
+            "embedding_use_fp16": bool(getattr(args, "embedding_use_fp16", True)),
+            "embedding_local_fallback_path": getattr(
+                args, "embedding_local_fallback_path", str(project_root / "models" / "bge-m3")
+            ),
+            # 重排模型（可插拔：local FP16 / api / none）
+            "rerank_provider": getattr(args, "rerank_provider", DEFAULT_RERANK_PROVIDER),
             "rerank_model_name_or_path": args.rerank_model_name,
+            "rerank_api_base_url": getattr(
+                args, "rerank_api_base_url", DEFAULT_RERANK_API_BASE_URL
+            ),
+            "rerank_api_key": getattr(args, "rerank_api_key", None),
+            "rerank_api_model": getattr(args, "rerank_api_model", DEFAULT_RERANK_API_MODEL),
+            "rerank_api_timeout": int(
+                getattr(args, "rerank_api_timeout", DEFAULT_RERANK_API_TIMEOUT)
+            ),
+            "rerank_batch_size": int(getattr(args, "rerank_batch_size", DEFAULT_RERANK_BATCH_SIZE)),
+            "rerank_use_fp16": bool(getattr(args, "rerank_use_fp16", True)),
+            "rerank_fallback_local": bool(getattr(args, "rerank_fallback_local", True)),
             # 历史记录
             "enable_history": True,
             "history_summary_turns": args.history_max_turns,
@@ -417,6 +640,9 @@ def build_runtime_config(args) -> ApiRuntimeConfig:
             # Docling 配置
             "docling_use_ocr": args.docling_use_ocr,
             "docling_table_structure": args.docling_table_structure,
+            "docling_formula_enrichment": bool(
+                getattr(args, "docling_formula_enrichment", False)
+            ),
             # 查询扩展
             "query_expansion": args.query_expansion,
             # Chroma 配置

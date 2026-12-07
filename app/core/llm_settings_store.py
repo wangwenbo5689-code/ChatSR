@@ -12,6 +12,7 @@ LLM API 运行时设置持久化
 import json
 import os
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from app.core.config_loader import PROJECT_ROOT
 
 SETTINGS_DIR = PROJECT_ROOT / "data" / "settings"
 SETTINGS_PATH = SETTINGS_DIR / "llm.json"
+SETTINGS_LOCK = threading.RLock()
 
 STATE_VERSION = 2
 LEGACY_PROFILE_ID = "legacy-default"

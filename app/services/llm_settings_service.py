@@ -7,9 +7,11 @@ LLM API 设置服务
 - 在不重建检索/embedding 的前提下热替换生成 LLM、Chains 和查询扩展链
 """
 
+import ipaddress
 import os
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from langchain_core.messages import HumanMessage
 from loguru import logger
@@ -18,6 +20,7 @@ from app.core.chains import Chains
 from app.core.llm_factory import create_llm
 from app.core.llm_settings_store import (
     PERSISTED_KEYS,
+    SETTINGS_LOCK,
     SETTINGS_PATH,
     default_profile_name,
     load_llm_state,
@@ -186,11 +189,49 @@ def read_llm_settings(context) -> dict[str, Any]:
     }
 
 
+_BLOCKED_METADATA_HOSTS = {
+    "metadata.google.internal",
+    "metadata",
+    "instance-data",
+}
+
+
+def _url_origin(url: str) -> tuple[str, str, int | None]:
+    parsed = urlparse(str(url or "").strip())
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if port is None:
+        port = 443 if scheme == "https" else (80 if scheme == "http" else None)
+    return scheme, host, port
+
+
+def _validate_base_url(base_url: str) -> str:
+    cleaned = str(base_url or "").strip().rstrip("/")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise LlmSettingsError("Base URL 必须是以 http:// 或 https:// 开头的有效地址")
+    if parsed.username or parsed.password:
+        raise LlmSettingsError("Base URL 不允许包含嵌入凭据")
+    host = parsed.hostname.lower().strip(".")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise LlmSettingsError("Base URL 指向受限的元数据地址，已拒绝")
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return cleaned
+    if ip.is_link_local or ip.is_unspecified or ip.is_multicast:
+        raise LlmSettingsError("Base URL 指向链路本地或保留 IP 地址，已拒绝")
+    return cleaned
+
+
 def _normalized_payload(
     context,
     payload: dict[str, Any],
     fallback_api_key: str | None = None,
     fallback_ollama_host: str | None = None,
+    *,
+    allow_fallback_key: bool = True,
 ) -> dict[str, Any]:
     model_type = str(payload.get("gen_model_type") or "").strip().lower()
     if model_type not in API_GENERATE_MODEL_TYPES:
@@ -204,9 +245,7 @@ def _normalized_payload(
     if protocol not in {"openai", "anthropic"}:
         raise LlmSettingsError("协议只支持 openai 或 anthropic")
 
-    base_url = str(payload.get("api_base_url") or "").strip().rstrip("/")
-    if not base_url.startswith(("http://", "https://")):
-        raise LlmSettingsError("Base URL 必须以 http:// 或 https:// 开头")
+    base_url = _validate_base_url(str(payload.get("api_base_url") or ""))
 
     try:
         timeout = int(payload.get("api_timeout") or DEFAULT_API_TIMEOUT)
@@ -216,11 +255,13 @@ def _normalized_payload(
         raise LlmSettingsError("超时时间需在 5–600 秒之间")
 
     api_version = str(payload.get("api_version") or DEFAULT_API_VERSION).strip()
-    api_key = (
-        str(payload.get("api_key") or "").strip()
-        or str(fallback_api_key or "").strip()
-        or _current_api_key(context)
-    )
+    explicit_key = str(payload.get("api_key") or "").strip()
+    if explicit_key:
+        api_key = explicit_key
+    elif allow_fallback_key:
+        api_key = str(fallback_api_key or "").strip() or _current_api_key(context)
+    else:
+        api_key = ""
     if not api_key:
         raise LlmSettingsError("API Key 不能为空")
 
@@ -312,128 +353,146 @@ def _persist_state(state: dict[str, Any], api_key: str = "") -> None:
 
 def update_llm_settings(context, payload: dict[str, Any]) -> dict[str, Any]:
     """校验并保存一条配置；apply=true 时同时热切换到运行时。"""
-    state = load_llm_state()
-    profile_id = str(payload.get("profile_id") or "").strip() or None
-    existing = _profile_by_id(state, profile_id or "")
-    if profile_id and existing is None:
-        raise LlmSettingsError("配置不存在，请刷新后重试")
+    with SETTINGS_LOCK:
+        state = load_llm_state()
+        profile_id = str(payload.get("profile_id") or "").strip() or None
+        existing = _profile_by_id(state, profile_id or "")
+        if profile_id and existing is None:
+            raise LlmSettingsError("配置不存在，请刷新后重试")
 
-    fallback_key = existing.get("api_key") if existing else _current_api_key(context)
-    settings = _normalized_payload(
-        context,
-        payload,
-        fallback_key,
-        existing.get("ollama_host") if existing else None,
-    )
-    requested_name = str(payload.get("profile_name") or "").strip()[:60]
-    name = requested_name or (existing["name"] if existing else default_profile_name(settings))
-    should_apply = bool(payload.get("apply", True))
+        fallback_key = existing.get("api_key") if existing else _current_api_key(context)
+        settings = _normalized_payload(
+            context,
+            payload,
+            fallback_key,
+            existing.get("ollama_host") if existing else None,
+        )
+        requested_name = str(payload.get("profile_name") or "").strip()[:60]
+        name = requested_name or (existing["name"] if existing else default_profile_name(settings))
+        should_apply = bool(payload.get("apply", True))
 
-    applied = False
-    if should_apply:
-        try:
-            applied = _apply_settings(context, settings)
-        except Exception as exc:
-            logger.warning(f"应用 LLM 设置失败: {exc}")
-            raise LlmSettingsError(
-                f"应用配置失败: {_safe_error(exc, settings['api_key'])}"
-            ) from exc
+        applied = False
+        if should_apply:
+            try:
+                applied = _apply_settings(context, settings)
+            except Exception as exc:
+                logger.warning(f"应用 LLM 设置失败: {exc}")
+                raise LlmSettingsError(
+                    f"应用配置失败: {_safe_error(exc, settings['api_key'])}"
+                ) from exc
 
-    if existing is None:
-        existing = {
-            "id": new_profile_id(),
-            "name": name,
-            **settings,
+        if existing is None:
+            existing = {
+                "id": new_profile_id(),
+                "name": name,
+                **settings,
+            }
+            state["profiles"].append(existing)
+        else:
+            existing.update(settings)
+            existing["name"] = name
+
+        if should_apply:
+            state["active"] = settings
+            state["active_id"] = existing["id"]
+        elif state.get("active_id") == existing["id"]:
+            # 修改了正在使用的配置但未应用，运行快照已与档案不一致。
+            state["active_id"] = None
+
+        _persist_state(state, settings["api_key"])
+
+        if not should_apply:
+            message = "配置已保存，尚未切换当前运行模型；点击「应用」后生效"
+        elif applied:
+            message = "已保存并应用到当前服务"
+        else:
+            message = "已保存，模型加载后生效"
+        return {
+            **read_llm_settings(context),
+            "applied": applied,
+            "saved_profile_id": existing["id"],
+            "message": message,
         }
-        state["profiles"].append(existing)
-    else:
-        existing.update(settings)
-        existing["name"] = name
-
-    if should_apply:
-        state["active"] = settings
-        state["active_id"] = existing["id"]
-    elif state.get("active_id") == existing["id"]:
-        # 修改了正在使用的配置但未应用，运行快照已与档案不一致。
-        state["active_id"] = None
-
-    _persist_state(state, settings["api_key"])
-
-    if not should_apply:
-        message = "配置已保存，尚未切换当前运行模型；点击「应用」后生效"
-    elif applied:
-        message = "已保存并应用到当前服务"
-    else:
-        message = "已保存，模型加载后生效"
-    return {
-        **read_llm_settings(context),
-        "applied": applied,
-        "saved_profile_id": existing["id"],
-        "message": message,
-    }
 
 
 def apply_llm_profile(context, profile_id: str) -> dict[str, Any]:
     """把一条已保存配置应用到运行时，并更新启动生效快照。"""
-    state = load_llm_state()
-    profile = _profile_by_id(state, profile_id)
-    if profile is None:
-        raise LlmSettingsError("配置不存在，请刷新后重试")
+    with SETTINGS_LOCK:
+        state = load_llm_state()
+        profile = _profile_by_id(state, profile_id)
+        if profile is None:
+            raise LlmSettingsError("配置不存在，请刷新后重试")
 
-    settings = _normalized_payload(context, profile, profile.get("api_key"))
-    try:
-        applied = _apply_settings(context, settings)
-    except Exception as exc:
-        logger.warning(f"应用 LLM 配置失败: {exc}")
-        raise LlmSettingsError(f"应用配置失败: {_safe_error(exc, settings['api_key'])}") from exc
+        settings = _normalized_payload(context, profile, profile.get("api_key"))
+        try:
+            applied = _apply_settings(context, settings)
+        except Exception as exc:
+            logger.warning(f"应用 LLM 配置失败: {exc}")
+            raise LlmSettingsError(
+                f"应用配置失败: {_safe_error(exc, settings['api_key'])}"
+            ) from exc
 
-    state["active"] = settings
-    state["active_id"] = profile["id"]
-    _persist_state(state, settings["api_key"])
+        state["active"] = settings
+        state["active_id"] = profile["id"]
+        _persist_state(state, settings["api_key"])
 
-    return {
-        **read_llm_settings(context),
-        "applied": applied,
-        "saved_profile_id": profile["id"],
-        "message": (f"已应用配置「{profile['name']}」" if applied else "已保存，模型加载后生效"),
-    }
+        return {
+            **read_llm_settings(context),
+            "applied": applied,
+            "saved_profile_id": profile["id"],
+            "message": (f"已应用配置「{profile['name']}」" if applied else "已保存，模型加载后生效"),
+        }
 
 
 def delete_llm_profile(context, profile_id: str) -> dict[str, Any]:
     """删除一条已保存配置；若它正在使用，只清掉启动快照，不强行切换运行时。"""
-    state = load_llm_state()
-    profile = _profile_by_id(state, profile_id)
-    if profile is None:
-        raise LlmSettingsError("配置不存在，请刷新后重试")
+    with SETTINGS_LOCK:
+        state = load_llm_state()
+        profile = _profile_by_id(state, profile_id)
+        if profile is None:
+            raise LlmSettingsError("配置不存在，请刷新后重试")
 
-    state["profiles"] = [item for item in state["profiles"] if item["id"] != profile_id]
-    if state.get("active_id") == profile_id:
-        state["active_id"] = None
-        state["active"] = {}
+        state["profiles"] = [item for item in state["profiles"] if item["id"] != profile_id]
+        if state.get("active_id") == profile_id:
+            state["active_id"] = None
+            state["active"] = {}
 
-    _persist_state(state)
+        _persist_state(state)
 
-    return {
-        **read_llm_settings(context),
-        "applied": False,
-        "saved_profile_id": None,
-        "message": f"已删除配置「{profile['name']}」；当前运行模型未切换",
-    }
+        return {
+            **read_llm_settings(context),
+            "applied": False,
+            "saved_profile_id": None,
+            "message": f"已删除配置「{profile['name']}」；当前运行模型未切换",
+        }
 
 
 def test_llm_connection(context, payload: dict[str, Any]) -> dict[str, Any]:
     """使用提交的配置发起一次极短的真实请求，验证连通性。"""
-    state = load_llm_state()
-    profile_id = str(payload.get("profile_id") or "").strip() or None
-    profile = _profile_by_id(state, profile_id or "")
-    if profile_id and profile is None:
-        raise LlmSettingsError("配置不存在，请刷新后重试")
+    with SETTINGS_LOCK:
+        state = load_llm_state()
+        profile_id = str(payload.get("profile_id") or "").strip() or None
+        profile = _profile_by_id(state, profile_id or "")
+        if profile_id and profile is None:
+            raise LlmSettingsError("配置不存在，请刷新后重试")
+
+    target_base_url = _validate_base_url(str(payload.get("api_base_url") or ""))
+    expected_base_url = (
+        str(profile.get("api_base_url") or "")
+        if profile
+        else _current_values(context).get("api_base_url", "")
+    )
+    same_origin = _url_origin(target_base_url) == _url_origin(expected_base_url)
+    explicit_key = str(payload.get("api_key") or "").strip()
+    if not explicit_key and not same_origin:
+        raise LlmSettingsError("更换 Base URL 测试连接时请显式填写 API Key，避免将现有密钥发送到未知地址")
 
     settings = _normalized_payload(
         context,
         payload,
         profile.get("api_key") if profile else _current_api_key(context),
         profile.get("ollama_host") if profile else None,
+        allow_fallback_key=same_origin,
     )
     started = time.perf_counter()
     try:

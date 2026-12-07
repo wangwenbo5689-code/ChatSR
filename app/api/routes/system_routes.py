@@ -11,6 +11,18 @@ from app.services.llm_settings_service import (
     test_llm_connection,
     update_llm_settings,
 )
+from app.services.model_settings_service import (
+    apply_embedding_profile,
+    apply_rerank_profile,
+    delete_embedding_profile,
+    delete_rerank_profile,
+    read_embedding_settings,
+    read_rerank_settings,
+    test_embedding_connection,
+    test_rerank_connection,
+    update_embedding_settings,
+    update_rerank_settings,
+)
 
 router = APIRouter()
 
@@ -18,10 +30,14 @@ _LOCAL_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
 def _require_local_request(request: Request) -> None:
-    """LLM 写入/测试会触达外部服务与密钥，只允许本机页面调用。"""
+    """LLM 读写/测试涉及服务地址与密钥，只允许本机直连调用，拒绝经反代转发的远端请求。"""
     client_host = request.client.host if request.client else ""
     if client_host not in _LOCAL_CLIENT_HOSTS:
         raise HTTPException(status_code=403, detail="LLM 设置仅允许在本机访问")
+    for header in ("x-forwarded-for", "x-real-ip"):
+        forwarded = (request.headers.get(header) or "").split(",")[0].strip()
+        if forwarded and forwarded not in _LOCAL_CLIENT_HOSTS:
+            raise HTTPException(status_code=403, detail="LLM 设置仅允许在本机直连访问")
 
 
 class LlmSettingsPayload(BaseModel):
@@ -35,6 +51,30 @@ class LlmSettingsPayload(BaseModel):
     profile_id: str | None = Field(None, description="编辑已有配置时传入")
     profile_name: str | None = Field(None, description="配置名称")
     apply: bool = Field(True, description="保存后是否立即应用到运行时")
+
+
+class EmbeddingSettingsPayload(BaseModel):
+    embedding_provider: str = Field("api", description="api 或 local")
+    embedding_model_name: str = Field(..., description="嵌入模型名或本地路径")
+    embedding_api_base_url: str = Field("", description="Embedding API Base URL")
+    embedding_api_key: str | None = Field(None, description="API Key；留空沿用当前密钥")
+    embedding_api_timeout: int = Field(60, ge=5, le=300, description="超时秒数")
+    embedding_batch_size: int = Field(16, ge=1, le=64, description="编码批大小")
+    profile_id: str | None = Field(None, description="编辑已有配置时传入")
+    profile_name: str | None = Field(None, description="配置名称")
+    apply: bool = Field(True, description="保存后是否立即热应用")
+
+
+class RerankSettingsPayload(BaseModel):
+    rerank_provider: str = Field("api", description="api、local 或 none")
+    rerank_api_model: str = Field("", description="API 重排模型名")
+    rerank_model_name: str = Field("", description="本地重排模型路径")
+    rerank_api_base_url: str = Field("", description="Rerank API Base URL")
+    rerank_api_key: str | None = Field(None, description="API Key；留空沿用当前密钥")
+    rerank_api_timeout: int = Field(30, ge=5, le=300, description="超时秒数")
+    profile_id: str | None = Field(None, description="编辑已有配置时传入")
+    profile_name: str | None = Field(None, description="配置名称")
+    apply: bool = Field(True, description="保存后是否立即热应用")
 
 
 @router.get("/api/health")
@@ -64,6 +104,15 @@ def health(request: Request):
             )
         except Exception:
             details["chunk_count"] = "unknown"
+        try:
+            if hasattr(context.model.hierarchical_retriever, "get_embedding_status"):
+                details["embedding"] = context.model.hierarchical_retriever.get_embedding_status()
+        except Exception:
+            pass
+    if context.embedding_service is not None and hasattr(
+        context.embedding_service, "get_bootstrap_status"
+    ):
+        details["corpus_bootstrap"] = context.embedding_service.get_bootstrap_status()
 
     return {
         "ok": model_loaded and corpus_service_ok and session_store_ok,
@@ -88,6 +137,7 @@ def system_config(request: Request):
 @router.get("/api/system/llm")
 def get_llm_settings(request: Request):
     """读取 LLM API 设置；API Key 只返回掩码。"""
+    _require_local_request(request)
     return read_llm_settings(get_app_context(request))
 
 
@@ -127,5 +177,99 @@ def test_llm_settings(payload: LlmSettingsPayload, request: Request):
     _require_local_request(request)
     try:
         return test_llm_connection(get_app_context(request), payload.model_dump())
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/system/embedding")
+def get_embedding_settings(request: Request):
+    """读取嵌入模型 API 设置；API Key 只返回掩码。"""
+    _require_local_request(request)
+    return read_embedding_settings(get_app_context(request))
+
+
+@router.patch("/api/system/embedding")
+def patch_embedding_settings(payload: EmbeddingSettingsPayload, request: Request):
+    """保存嵌入模型设置；apply=true 时热替换运行时。"""
+    _require_local_request(request)
+    try:
+        return update_embedding_settings(get_app_context(request), payload.model_dump())
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/system/embedding/profiles/{profile_id}/apply")
+def apply_embedding_settings_profile(profile_id: str, request: Request):
+    """把指定嵌入模型配置档案应用到当前运行时。"""
+    _require_local_request(request)
+    try:
+        return apply_embedding_profile(get_app_context(request), profile_id)
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/api/system/embedding/profiles/{profile_id}")
+def delete_embedding_settings_profile(profile_id: str, request: Request):
+    """删除指定嵌入模型配置档案。"""
+    _require_local_request(request)
+    try:
+        return delete_embedding_profile(get_app_context(request), profile_id)
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/system/embedding/test")
+def test_embedding_settings(payload: EmbeddingSettingsPayload, request: Request):
+    """验证 Embedding API 连通性；不保存配置。"""
+    _require_local_request(request)
+    try:
+        return test_embedding_connection(get_app_context(request), payload.model_dump())
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/system/rerank")
+def get_rerank_settings(request: Request):
+    """读取重排模型 API 设置；API Key 只返回掩码。"""
+    _require_local_request(request)
+    return read_rerank_settings(get_app_context(request))
+
+
+@router.patch("/api/system/rerank")
+def patch_rerank_settings(payload: RerankSettingsPayload, request: Request):
+    """保存重排模型设置；apply=true 时热替换运行时。"""
+    _require_local_request(request)
+    try:
+        return update_rerank_settings(get_app_context(request), payload.model_dump())
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/system/rerank/profiles/{profile_id}/apply")
+def apply_rerank_settings_profile(profile_id: str, request: Request):
+    """把指定重排模型配置档案应用到当前运行时。"""
+    _require_local_request(request)
+    try:
+        return apply_rerank_profile(get_app_context(request), profile_id)
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/api/system/rerank/profiles/{profile_id}")
+def delete_rerank_settings_profile(profile_id: str, request: Request):
+    """删除指定重排模型配置档案。"""
+    _require_local_request(request)
+    try:
+        return delete_rerank_profile(get_app_context(request), profile_id)
+    except LlmSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/system/rerank/test")
+def test_rerank_settings(payload: RerankSettingsPayload, request: Request):
+    """验证 Rerank API 连通性；不保存配置。"""
+    _require_local_request(request)
+    try:
+        return test_rerank_connection(get_app_context(request), payload.model_dump())
     except LlmSettingsError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
