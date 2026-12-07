@@ -17,13 +17,14 @@ SESSION_MEMORY_SCHEMA = "chatsr.session_memory.v1"
 MAX_TOPIC_CHARS = 120
 MAX_ANSWERED_POINTS = 8
 MAX_OPEN_QUESTIONS = 6
-MAX_POINT_CHARS = 220
+MAX_ACTIVE_PAPERS = 3
+MAX_POINT_CHARS = 260
 
-# 注入模型时的预算：只带结论正文和问题，不带引用台账/失败原因。
-MAX_BLOCK_CHARS = 1200
+# 注入模型时的预算：只带主题、焦点文献、提炼结论和未决问题，不带引用台账/失败原因。
+MAX_BLOCK_CHARS = 1400
 MAX_BLOCK_ANSWERED_POINTS = 5
 MAX_BLOCK_OPEN_QUESTIONS = 4
-MAX_BLOCK_POINT_CHARS = 160
+MAX_BLOCK_POINT_CHARS = 220
 
 _NOT_ENOUGH_MARKERS = (
     "背景知识不足",
@@ -37,6 +38,9 @@ _NOT_ENOUGH_MARKERS = (
 _DEICTIC_PAPER_RE = re.compile(
     r"(这篇论文|这篇文章|这篇文献|该论文|该文|该文献|本文)"
 )
+_FOLLOWUP_ANAPHORA_RE = re.compile(
+    r"(这篇论文|这篇文章|这篇文献|该论文|该文|该文献|本文|它|这个方法|该模型|这个公式|这里|上面|刚才|进一步|具体来说|为什么会)"
+)
 
 
 def _doc_display_name(file_path: Any) -> str:
@@ -45,14 +49,22 @@ def _doc_display_name(file_path: Any) -> str:
     return stem.strip() or base
 
 
-def build_scope_reference_hint(query: str, selected_doc_paths: Any) -> str:
-    """为“这篇论文/本文”这类指代生成检索范围提示。
+def build_scope_reference_hint(
+    query: str,
+    selected_doc_paths: Any,
+    memory: Any = None,
+) -> str:
+    """为“这篇论文/本文/它/这个方法”这类指代生成检索范围与焦点论文提示。
 
-    只有问题里出现单篇指代时才注入，避免每轮都携带文献清单。范围锁定单篇时
-    给出论文名；多篇或全库时明确说明没有唯一指代，阻止模型把检索结果的第一篇
-    论文默认当成“这篇论文”。
+    1. 检索范围锁定单篇时，明确绑定该篇论文；
+    2. 全库检索但上一轮会话记忆明确聚焦在单篇论文且当前问题存在追问指代时，
+       自然提示优先承接该聚焦论文，避免每轮追问都卡在“指代不明确”；
+    3. 多篇或无焦点时明确说明指代不唯一，阻止模型盲猜排名第一的检索结果。
     """
-    if not _DEICTIC_PAPER_RE.search(str(query or "")):
+    query_text = str(query or "")
+    has_paper_deixis = bool(_DEICTIC_PAPER_RE.search(query_text))
+    has_followup = has_paper_deixis or bool(_FOLLOWUP_ANAPHORA_RE.search(query_text))
+    if not has_followup:
         return ""
 
     names: list[str] = []
@@ -70,6 +82,21 @@ def build_scope_reference_hint(query: str, selected_doc_paths: Any) -> str:
             f"当前检索范围：单篇《{names[0]}》；"
             "问题中的“这篇论文/本文”应指该篇，不要替换成其他文献。"
         )
+
+    active_papers = _normalize_active_papers(
+        (memory or {}).get("active_papers") if isinstance(memory, dict) else []
+    )
+    if len(names) == 0 and len(active_papers) == 1:
+        focused_title = active_papers[0]["title"]
+        return (
+            f"当前会话上一轮聚焦的文献为《{focused_title}》；"
+            "若问题中的“这篇论文/本文/它/该方法”是在承接上一轮讨论且未提及新论文，"
+            f"应优先针对《{focused_title}》检索与回答。"
+        )
+
+    if not has_paper_deixis:
+        return ""
+
     if len(names) > 1:
         return (
             f"当前检索范围：{len(names)} 篇文献，未锁定单篇；"
@@ -195,10 +222,63 @@ def _dedup_open_questions(questions: list[dict[str, str]]) -> list[dict[str, str
     return list(by_key.values())
 
 
+def _normalize_active_papers(raw: Any) -> list[dict[str, str]]:
+    papers: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        title = _clean_text(item.get("title"), 180)
+        doc_hash = str(item.get("doc_hash") or "").strip().lower()
+        key = doc_hash or title.casefold()
+        if not title or not key or key in seen:
+            continue
+        seen.add(key)
+        papers.append({"doc_hash": doc_hash, "title": title})
+        if len(papers) >= MAX_ACTIVE_PAPERS:
+            break
+    return papers
+
+
+def _distill_answer_summary(body: str, limit: int = MAX_POINT_CHARS) -> str:
+    """去除 Markdown 标题与列表前缀，提炼保留核心结论、公式与数值的紧凑摘要。"""
+    raw = str(body or "").replace("\r\n", "\n").replace("\r", "\n")
+    lines: list[str] = []
+    for line in raw.split("\n"):
+        cleaned = line.strip()
+        if not cleaned or cleaned.startswith("| ---"):
+            continue
+        # 去掉纯标题行（如 “## 一、核心原理”），保留包含实质内容的句子
+        if re.match(r"^#{1,6}\s+", cleaned):
+            heading = re.sub(r"^#{1,6}\s+", "", cleaned).strip()
+            if len(heading) <= 24 and not any(ch in heading for ch in ("：", ":", "=", "$")):
+                continue
+            cleaned = heading
+        cleaned = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", cleaned)
+        cleaned = re.sub(r"\*\*(.*?)\*\*", r"\1", cleaned)
+        cleaned = re.sub(r"\[\d{1,3}\]", "", cleaned)
+        cleaned = " ".join(cleaned.split())
+        if cleaned:
+            lines.append(cleaned)
+    joined = " ".join(lines).strip()
+    if not joined:
+        return _clean_text(body, limit)
+    if len(joined) <= limit:
+        return joined
+    # 尽量在句末标点处截断，避免把公式或句子腰斩
+    clipped = joined[:limit]
+    for sep in ("。", "；", ". ", "; "):
+        idx = clipped.rfind(sep)
+        if idx >= limit // 2:
+            return clipped[: idx + len(sep)].strip()
+    return clipped.rstrip() + "…"
+
+
 def empty_session_memory() -> dict[str, Any]:
     return {
         "schema": SESSION_MEMORY_SCHEMA,
         "topic": "",
+        "active_papers": [],
         "scope": {},
         "answered_points": [],
         "open_questions": [],
@@ -211,6 +291,7 @@ def normalize_session_memory(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return memory
     memory["topic"] = _clean_text(raw.get("topic"), MAX_TOPIC_CHARS)
+    memory["active_papers"] = _normalize_active_papers(raw.get("active_papers"))
     memory["scope"] = _normalize_scope(raw.get("scope"))
     memory["answered_points"] = _normalize_answered_points(raw.get("answered_points"))
     memory["open_questions"] = _normalize_open_questions(raw.get("open_questions"))
@@ -264,6 +345,35 @@ def update_session_memory(
     question_key = _question_key(question_text)
 
     if sources and body and not insufficient and question_key:
+        turn_papers: list[dict[str, str]] = []
+        seen_papers: set[str] = set()
+        for source in sources:
+            title = _clean_text(source.get("doc_title"), 180)
+            doc_hash = str(source.get("doc_hash") or "").strip().lower()
+            key = doc_hash or title.casefold()
+            if not title or title == "未知文献" or not key or key in seen_papers:
+                continue
+            seen_papers.add(key)
+            turn_papers.append({"doc_hash": doc_hash, "title": title})
+        if turn_papers:
+            prev_keys = {
+                (item.get("doc_hash") or item.get("title", "").casefold())
+                for item in updated.get("active_papers") or []
+            }
+            new_keys = {
+                (item.get("doc_hash") or item.get("title", "").casefold()) for item in turn_papers
+            }
+            # 本轮仅涉及 1 篇论文时精准聚焦到该篇；多篇时保留本轮涉及的论文列表
+            updated["active_papers"] = turn_papers[:MAX_ACTIVE_PAPERS]
+            # 后续轮次切换到不同单篇论文时同步演进主题，避免主题永远停留在首轮
+            if (
+                prev_keys
+                and len(turn_papers) == 1
+                and not (new_keys & prev_keys)
+                and not _FOLLOWUP_ANAPHORA_RE.search(question_text)
+            ):
+                updated["topic"] = _clean_text(question_text, MAX_TOPIC_CHARS)
+
         citations = [
             f"{source.get('doc_title') or '文献'} - "
             f"{source.get('section_title') or '未命名章节'}"
@@ -278,7 +388,7 @@ def update_session_memory(
         updated["answered_points"].append(
             {
                 "question": _clean_text(question_text, 160),
-                "summary": _clean_text(body, MAX_POINT_CHARS),
+                "summary": _distill_answer_summary(body, MAX_POINT_CHARS),
                 "citations": _dedup(citations, 4),
             }
         )

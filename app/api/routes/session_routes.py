@@ -47,6 +47,7 @@ def get_sessions(request: Request):
 @router.get("/api/sessions/{session_id}")
 def get_session_messages(request: Request, session_id: str):
     context = get_app_context(request)
+    session_id = _validate_session_id(context, session_id)
     with context.session_lock:
         return _run_session_action(
             lambda: context.session_store.get_session_payload(context.sessions, session_id),

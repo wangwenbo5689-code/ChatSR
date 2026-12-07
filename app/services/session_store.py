@@ -45,8 +45,9 @@ class SessionStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path)
+        conn = sqlite3.connect(self.path, timeout=30.0)
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.row_factory = sqlite3.Row
         return conn
@@ -96,6 +97,8 @@ class SessionStore:
                     assistant["sources"] = meta["sources"]
                 if isinstance(meta.get("images"), list) and meta["images"]:
                     assistant["images"] = meta["images"]
+                if isinstance(meta.get("comparison"), dict) and meta["comparison"]:
+                    assistant["comparison"] = meta["comparison"]
             messages.append(assistant)
         return messages
 
@@ -304,10 +307,39 @@ class SessionStore:
         sessions[session_id]["updated_at"] = now_ms()
         self.save_session(session_id, sessions[session_id])
 
+    def delete_session_rows(self, session_ids: list[str]) -> None:
+        """按 ID 定向删除 SQLite 记录，避免删除单个会话时重写整表。"""
+        ids = [str(sid) for sid in session_ids if sid]
+        if not ids:
+            return
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    placeholders = ",".join("?" for _ in ids)
+                    conn.execute(f"DELETE FROM sessions WHERE id IN ({placeholders})", ids)
+                    conn.commit()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.error(f"failed to delete sessions {ids}: {exc}")
+
+    def clear_session_rows(self) -> None:
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    conn.execute("DELETE FROM sessions")
+                    conn.commit()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.error(f"failed to clear sessions: {exc}")
+
     def delete_session(self, sessions: dict[str, dict], session_id: str) -> bool:
         removed = sessions.pop(session_id, None)
         if removed is not None:
-            self.save(sessions)
+            self.delete_session_rows([session_id])
             return True
         return False
 
@@ -316,12 +348,12 @@ class SessionStore:
             session_id for session_id in session_ids if sessions.pop(session_id, None) is not None
         ]
         if deleted:
-            self.save(sessions)
+            self.delete_session_rows(deleted)
         return deleted
 
     def clear_sessions(self, sessions: dict[str, dict]) -> None:
         sessions.clear()
-        self.save(sessions)
+        self.clear_session_rows()
 
     def store_chat_turn(
         self,
@@ -332,11 +364,12 @@ class SessionStore:
         sources=None,
         images=None,
         memory=None,
+        comparison=None,
     ) -> list[list[str]]:
         session = self.ensure_session(sessions, session_id)
         final_history = session.get("history", []) + [[message, answer]]
         session["history"] = final_history
-        # 每个回合的引用原文/图片随会话落盘，重新打开会话时仍可展开引用来源
+        # 每个回合的引用原文/图片/对比矩阵随会话落盘，重新打开会话时仍可展开交互
         meta = session.get("meta")
         if not isinstance(meta, dict):
             meta = {}
@@ -347,12 +380,13 @@ class SessionStore:
             meta["turns"] = turns
         while len(turns) < len(final_history) - 1:
             turns.append({})
-        turns.append(
-            {
-                "sources": sources if isinstance(sources, list) else [],
-                "images": images if isinstance(images, list) else [],
-            }
-        )
+        turn_entry: dict = {
+            "sources": sources if isinstance(sources, list) else [],
+            "images": images if isinstance(images, list) else [],
+        }
+        if isinstance(comparison, dict) and comparison:
+            turn_entry["comparison"] = comparison
+        turns.append(turn_entry)
         if isinstance(memory, dict):
             meta["memory"] = normalize_session_memory(memory)
         if session["title"] == "新对话":
@@ -431,7 +465,7 @@ class SessionStore:
         meta["memory"] = memory
 
         session["updated_at"] = now_ms()
-        self.save(sessions)
+        self.save_session(session_id, session)
         return self.get_session_payload(sessions, session_id)
 
     def apply_compression_result(
@@ -471,7 +505,8 @@ class SessionStore:
                             old_turns[match_index] if match_index < len(old_turns) else {}
                         )
                 meta["turns"] = aligned
-        self.save(sessions)
+        sessions[session_id]["updated_at"] = now_ms()
+        self.save_session(session_id, sessions[session_id])
         return True
 
 

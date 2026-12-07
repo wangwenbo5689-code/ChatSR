@@ -913,6 +913,22 @@ class RetryTests(unittest.TestCase):
         self.assertEqual(result["evidence_count"], 2)
         self.assertEqual(result["budget"]["steps"], 1)
 
+    def test_fatal_402_error_raises_clear_llm_fatal_message(self):
+        class BalanceErrorLLM:
+            def invoke(self, messages):
+                raise RuntimeError(
+                    "Error code: 402 - {'error': {'message': 'Insufficient Balance', 'code': 'insufficient_balance_error'}}"
+                )
+
+        with self.assertRaises(ValueError) as ctx:
+            AgenticReadingAgent(FakeRetriever(), BalanceErrorLLM(), max_steps=3).run(
+                DOC_A, mode="tool"
+            )
+        msg = str(ctx.exception)
+        self.assertTrue(msg.startswith("LLM_FATAL:"))
+        self.assertIn("402", msg)
+        self.assertIn("余额不足", msg)
+
 
 if __name__ == "__main__":
     unittest.main()

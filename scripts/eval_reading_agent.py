@@ -125,7 +125,15 @@ def evaluate(result: dict, question: str, elapsed: float) -> dict:
                 [],
             )
         ),
-        "chars_read": 30000 - int(budget.get("remaining") or 0) if "remaining" in budget else 0,
+        "chars_read": (
+            int(budget.get("chars_read"))
+            if "chars_read" in budget
+            else (
+                int(budget.get("char_budget", 30000)) - int(budget.get("remaining") or 0)
+                if "remaining" in budget and result.get("engine") == "agent"
+                else 0
+            )
+        ),
         "evidence": int(result.get("evidence_count") or 0),
         "coverage_ratio": float(result.get("coverage_ratio") or 0),
         "missing_notes": list(result.get("missing_notes") or []),

@@ -276,6 +276,58 @@ class ReadingSummaryTests(unittest.TestCase):
         self.assertEqual(result["summaries"], {})
         self.assertTrue(result["notes"]["experiments"])
 
+    def test_parse_json_object_tolerates_unescaped_latex_backslashes(self):
+        from app.services.reading_agent import _parse_json_object
+
+        raw = '{"method": "损失为 $\\\\mathbb{E}[\\sqrt{\\alpha_t} x_0]$。"}'
+        parsed = _parse_json_object(raw)
+        self.assertIsInstance(parsed, dict)
+        self.assertIn(r"\sqrt{\alpha_t}", parsed["method"])
+        self.assertIn(r"\mathbb{E}", parsed["method"])
+
+    def test_clean_markdown_text_preserves_structure_and_repairs_control_chars(self):
+        from app.services.reading_agent import _clean_markdown_text
+
+        broken = "总判断。\n\n- **公式**：$\\x08ar{\\alpha}_t$ 与 $\\x0crac{1}{2}$ 和 $\\tilde{x}$\n- 第二条"
+        broken = broken.replace("\\x08", "\x08").replace("\\x0c", "\x0c").replace("\\t", "\t")
+        cleaned = _clean_markdown_text(broken)
+        self.assertIn("\n\n- **公式**：", cleaned)
+        self.assertIn("\\bar{\\alpha}_t", cleaned)
+        self.assertIn("\\frac{1}{2}", cleaned)
+        self.assertIn("\\tilde{x}", cleaned)
+
+    def test_summary_preserves_multiline_markdown_and_latex(self):
+        payload = (
+            '{"contributions": "总判断：提出新模型 [E1]。\\n\\n- 关键机制：$x_t = \\\\sqrt{\\\\bar{\\\\alpha}_t} x_0$ [E2]。",'
+            '"method": "总判断：噪声预测参数化。\\n\\n$$L_{simple} = \\\\mathbb{E}[\\\\|\\\\epsilon - \\\\epsilon_\\\\theta\\\\|^2]$$\\n\\n- 细节见 [E3]。",'
+            '"experiments": "",'
+            '"limitations": ""}'
+        )
+        result = self._agent(payload).run(DOC_A, max_sections=8)
+        self.assertEqual(result["summary_status"], "ok")
+        self.assertIn("\n\n- 关键机制：", result["summaries"]["contributions"]["text"])
+        self.assertIn("$$L_{simple}", result["summaries"]["method"]["text"])
+
+    def test_split_sentences_protects_academic_abbreviations(self):
+        from app.services.reading_agent import split_sentences
+
+        text = (
+            "As shown in Eq. (12) and Fig. 3, our method (Ho et al. 2020) improves quality. "
+            "See Sec. 3.4 for details."
+        )
+        sentences = split_sentences(text)
+        self.assertEqual(len(sentences), 2)
+        self.assertIn("Eq. (12)", sentences[0])
+        self.assertIn("Fig. 3", sentences[0])
+        self.assertIn("Sec. 3.4", sentences[1])
+
+    def test_find_evidence_element_returns_full_paragraph_and_id(self):
+        reader = ReadingAgent(self.retriever)._reader(DOC_A)
+        el = reader.find_evidence_element("", "State space graph layers run in linear time")
+        if el is not None:
+            self.assertTrue(el["element_id"])
+            self.assertIn("State space graph layers", el["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

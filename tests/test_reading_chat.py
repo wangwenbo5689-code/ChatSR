@@ -81,7 +81,87 @@ def test_build_reading_answer_falls_back_to_evidence_pointer():
     assert len(sources) == 1
 
 
+def test_build_reading_answer_renders_real_error_and_excerpts_on_llm_failure():
+    result = {
+        "title": "DDPM",
+        "llm_error": "当前生成模型 API 余额不足（HTTP 402），请充值或在「模型 API 设置」中切换可用模型配置",
+        "summary_status": "disabled",
+        "notes": {
+            "contributions": [
+                {
+                    "evidence_id": "E1",
+                    "text": "We present high quality image synthesis results using diffusion probabilistic models.",
+                    "citation": "DDPM - 1 Introduction（第 1 页）",
+                    "section_title": "1 Introduction",
+                    "page_start": 1,
+                }
+            ],
+            "method": [],
+            "experiments": [],
+            "limitations": [],
+        },
+        "summaries": {},
+    }
+    markdown, sources, _ = build_reading_answer(result)
+    assert "余额不足（HTTP 402）" in markdown
+    assert "We present high quality image synthesis results" in markdown
+    assert "模型判定该模块证据不足以归纳" not in markdown
+    assert len(sources) == 1
+
+
 def test_chunk_markdown_keeps_text_order():
     chunks = chunk_markdown("第一段\n\n第二段\n\n第三段", size=12)
     assert "".join(chunks) == "第一段\n\n第二段\n\n第三段"
     assert len(chunks) >= 2
+
+
+def test_build_reading_answer_merges_same_element_and_shows_full_paragraph():
+    full_para = (
+        "Our CIFAR10 unconditional model achieves FID 3.17. "
+        "On LSUN Bedroom, it achieves FID 4.90 with T = 1000 steps."
+    )
+    result = {
+        "title": "DDPM",
+        "summary_status": "ok",
+        "notes": {
+            "contributions": [],
+            "method": [],
+            "experiments": [
+                {
+                    "evidence_id": "E1",
+                    "element_id": "doc_sec_4_elem_0",
+                    "text": "Our CIFAR10 unconditional model achieves FID 3.17.",
+                    "paragraph_text": full_para,
+                    "citation": "DDPM - 4.1 Sample quality（第 5 页）",
+                    "section_title": "4.1 Sample quality",
+                    "page_start": 5,
+                    "bboxes": [{"page": 5, "l": 10, "t": 20, "r": 100, "b": 40}],
+                },
+                {
+                    "evidence_id": "E2",
+                    "element_id": "doc_sec_4_elem_0",
+                    "text": "On LSUN Bedroom, it achieves FID 4.90 with T = 1000 steps.",
+                    "paragraph_text": full_para,
+                    "citation": "DDPM - 4.1 Sample quality（第 5 页）",
+                    "section_title": "4.1 Sample quality",
+                    "page_start": 5,
+                    "bboxes": [{"page": 5, "l": 10, "t": 45, "r": 100, "b": 65}],
+                },
+            ],
+            "limitations": [],
+        },
+        "summaries": {
+            "experiments": {
+                "text": "在 CIFAR10 上 FID 为 3.17 [E1]，在 LSUN 上为 4.90 [E2]。",
+                "citations": ["E1", "E2"],
+            },
+            "contributions": {"text": "", "citations": []},
+            "method": {"text": "", "citations": []},
+            "limitations": {"text": "", "citations": []},
+        },
+    }
+    markdown, sources, _ = build_reading_answer(result)
+    assert len(sources) == 1
+    assert sources[0]["text"] == full_para
+    assert len(sources[0]["bboxes"]) == 2
+    assert "FID 为 3.17 [1]，在 LSUN 上为 4.90 [1]。" in markdown

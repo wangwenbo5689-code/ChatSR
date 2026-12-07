@@ -27,27 +27,52 @@ from app.core.section_filters import normalize_section_title
 MAX_SECTION_CHARS = 4000
 MAX_SECTION_FOR_RUN = 2400
 MAX_EVIDENCE_PER_CATEGORY = 4
-MAX_EVIDENCE_TEXT = 600
+MAX_EVIDENCE_TEXT = 1000
 MAX_KEY_TERMS = 12
-MAX_SUMMARY_CHARS = 2200
+MAX_SUMMARY_CHARS = 3600
 
 SUMMARY_SYSTEM_PROMPT = (
     "你是科研文献精读助手。只能使用用户给出的证据句做归纳，"
     "禁止引入证据之外的常识、数字、结论或作者意图推测。\n"
-    "按模块写详细的中文归纳，每个模块 3-6 句，优先覆盖不同要点，不要同义重复：\n"
-    "- 先给这一模块的总判断，再逐条展开依据；\n"
+    "按模块写清晰的中文 Markdown 归纳，每个模块 3-6 条要点，不要同义重复：\n"
+    "- 先用 1 句给出该模块的总判断，随后换行用 `- ` 无序列表逐条展开依据（关键术语或小节名可用 `**加粗**`），禁止把整段所有要点挤在同一个段落里；\n"
     "- 方法要写清关键组件、计算方式或公式含义；实验要写清数据集、指标、对比对象与具体数字；\n"
     "- 局限要写清作者承认的限制、适用边界或未来计划；贡献要写清与前人工作的差异。\n"
+    "- 所有数学公式、符号、上下标、概率分布与矩阵维度必须使用标准 LaTeX：行内公式写成 `$...$`，关键独立公式单独成段写成 `$$...$$`；"
+    "禁止使用纯文本或 Unicode 伪公式（如 `x0~q(x0)`、`∇θ||ε - εθ(...)||²`）。\n"
     "证据里出现的数字、模型名、数据集名、组件名要保留，不要用“效果更好”“有一定提升”这类空话概括。\n"
+    "严禁留下未解释的悬空编号（如“式(12)”“简化目标(14)”“表2”），涉及公式或表格时直接写明表达式/含义或具体数值。\n"
     "每句末尾必须标注所依据的证据编号（如 [E2]），无证据支撑的句子不要写；"
     "若某模块证据不足以支撑归纳，该字段输出空字符串。\n"
     "只输出一个 JSON 对象，键为 contributions / method / experiments / limitations，"
-    "值为中文归纳字符串，不要输出 JSON 以外的任何内容。"
+    "值为中文 Markdown 字符串（JSON 字符串内的反斜杠需双写为 `\\\\`，如 `\\\\alpha`、`\\\\frac`、`\\\\sqrt`，换行写为 `\\n`），"
+    "不要输出 JSON 以外的任何内容。"
 )
 
 
 def _clean_text(value: Any) -> str:
     return " ".join(str(value or "").split())
+
+
+_LATEX_T_COMMANDS = re.compile(r"\t(ext|ilde|au|heta|imes|o\b|op|riangle)")
+_MATH_SPAN_RE = re.compile(r"\$\$[\s\S]*?\$\$|\$[^$\n]+\$")
+
+
+def _repair_latex_control_chars(text: str) -> str:
+    """修复模型在 JSON 中未双写反斜杠导致的控制字符损坏（\\b/\\f/\\t）。"""
+    repaired = text.replace("\x08", "\\b").replace("\x0c", "\\f")
+    return _MATH_SPAN_RE.sub(
+        lambda m: _LATEX_T_COMMANDS.sub(r"\\t\1", m.group(0)),
+        repaired,
+    )
+
+
+def _clean_markdown_text(value: Any) -> str:
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _repair_latex_control_chars(text)
+    lines = [line.rstrip() for line in text.split("\n")]
+    normalized = "\n".join(lines).strip()
+    return re.sub(r"\n{3,}", "\n\n", normalized)
 
 
 def _as_int(value: Any, default: int = 0) -> int:
@@ -113,12 +138,54 @@ def parse_images(value: Any) -> list[dict[str, Any]]:
     return images
 
 
+def parse_bboxes(raw: Any) -> list[dict[str, Any]]:
+    """解析 Chroma metadata 中存储的 Docling PDF 坐标框列表。"""
+    parsed = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return []
+    if not isinstance(parsed, list):
+        return []
+    boxes: list[dict[str, Any]] = []
+    for item in parsed:
+        if not isinstance(item, dict):
+            continue
+        try:
+            page = int(item.get("page") or 0)
+            left = float(item["l"])
+            top = float(item["t"])
+            right = float(item["r"])
+            bottom = float(item["b"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if page <= 0:
+            continue
+        box: dict[str, Any] = {"page": page, "l": left, "t": top, "r": right, "b": bottom}
+        if item.get("coord_origin"):
+            box["coord_origin"] = str(item["coord_origin"])
+        boxes.append(box)
+    return boxes
+
+
+_ABBREV_DOT_RE = re.compile(
+    r"\b(Eqs?|Figs?|Secs?|Tab|Alg|App|Refs?|No|Vol|Ch|Dr|Prof|vs|cf|etc|i\.e|e\.g|et\s+al)\.(?=\s)",
+    re.IGNORECASE,
+)
+_SENTENCE_DOT_PLACEHOLDER = "\u2060"
+
+
 def split_sentences(text: str) -> list[str]:
     normalized = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-    parts = re.split(r"(?<=[。！？!?；;])\s*|(?<=\.)\s+(?=[A-Z0-9\u4e00-\u9fff])|\n+", normalized)
+    protected = _ABBREV_DOT_RE.sub(lambda m: m.group(1) + _SENTENCE_DOT_PLACEHOLDER, normalized)
+    parts = re.split(r"(?<=[。！？!?；;])\s*|(?<=\.)\s+(?=[A-Z0-9\u4e00-\u9fff])|\n+", protected)
     sentences: list[str] = []
     for part in parts:
-        sentence = _clean_text(part)
+        sentence = _clean_text(part.replace(_SENTENCE_DOT_PLACEHOLDER, "."))
         if len(sentence) < 12:
             continue
         if len(sentence) > MAX_EVIDENCE_TEXT:
@@ -135,11 +202,16 @@ def extract_snippets(
     limit: int = MAX_EVIDENCE_PER_CATEGORY,
     fallback_first: int = 0,
     exclude_keywords: Iterable[str] = (),
+    boost_keywords: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    """从章节原文抽取与关键词最相关的句子，保留原句，不做改写。"""
+    """从章节原文抽取与关键词最相关的句子，保留原句，不做改写。
+
+    ``boost_keywords`` 仅用于对已命中维度的候选句做问题相关性加权，不会在零命中时强行制造证据。
+    """
     sentences = split_sentences(text)
     keyword_list = [str(item).lower() for item in keywords if str(item).strip()]
     exclude_list = [str(item).lower() for item in exclude_keywords if str(item).strip()]
+    boost_list = [str(item).lower() for item in boost_keywords if str(item).strip()]
     scored: list[tuple[int, int, dict[str, Any]]] = []
     for index, sentence in enumerate(sentences):
         lower = sentence.lower()
@@ -157,6 +229,9 @@ def extract_snippets(
                 score += 2 if len(keyword) >= 4 else 1
         if not matched:
             continue
+        for bonus in boost_list:
+            if bonus in lower:
+                score += 2
         scored.append((score, -index, {"text": sentence, "matched": matched[:4]}))
     scored.sort(key=lambda item: (-item[0], item[1]))
     selected = [item[2] for item in scored[:limit]]
@@ -188,20 +263,35 @@ def _message_text(response: Any) -> str:
     return str(content or "")
 
 
+def _escape_invalid_json_backslashes(text: str) -> str:
+    """将 JSON 字符串里未双写的 LaTeX 反斜杠（如 \\alpha、\\sqrt）转义为合法反斜杠。"""
+    return re.sub(
+        r'\\(["\\/bfnrtu])|\\',
+        lambda m: m.group(0) if m.group(1) is not None else r"\\",
+        text,
+    )
+
+
 def _parse_json_object(raw: str) -> Any:
-    """从模型输出中取第一个可解析的 JSON 对象，容忍代码块、前后解释与伪造的工具结果。"""
+    """从模型输出中取第一个可解析的 JSON 对象，容忍代码块、前后解释与未转义的 LaTeX 反斜杠。"""
     text = str(raw or "").strip()
     text = re.sub(r"^```(?:json)?\s*", "", text)
     decoder = json.JSONDecoder()
     for index, char in enumerate(text):
         if char != "{":
             continue
+        snippet = text[index:]
         try:
-            value, _ = decoder.raw_decode(text[index:])
+            value, _ = decoder.raw_decode(snippet)
+            if isinstance(value, dict):
+                return value
         except ValueError:
-            continue
-        if isinstance(value, dict):
-            return value
+            try:
+                value, _ = decoder.raw_decode(_escape_invalid_json_backslashes(snippet))
+                if isinstance(value, dict):
+                    return value
+            except ValueError:
+                continue
     return None
 
 
@@ -288,13 +378,15 @@ class DocumentReader:
         title = str(meta.get("section_title") or "").strip()
         page_start = _page(meta.get("start_page"))
         page_end = _page(meta.get("end_page"), page_start)
-        text = _clean_text((record or {}).get("document") or meta.get("text_content") or "")
+        raw_text = str((record or {}).get("document") or meta.get("text_content") or "")
+        text = _clean_text(raw_text)
         if not text:
-            text = "\n\n".join(
+            raw_text = "\n\n".join(
                 element["text"]
                 for element in self.elements
                 if element["section_id"] == section_id and element["text"]
             )
+            text = _clean_text(raw_text)
         images: list[dict[str, Any]] = parse_images(meta.get("images"))
         return {
             "_index": index,
@@ -309,6 +401,7 @@ class DocumentReader:
             "is_noise_section": bool(meta.get("is_noise_section")),
             "paper_title": str(meta.get("paper_title") or meta.get("title") or "").strip(),
             "text": text,
+            "raw_text": raw_text,
             "images": images,
         }
 
@@ -325,6 +418,7 @@ class DocumentReader:
             "page": _page(meta.get("page")),
             "text": text,
             "images": parse_images(meta.get("images")),
+            "bboxes": parse_bboxes(meta.get("bboxes")),
         }
 
     @property
@@ -575,6 +669,47 @@ class DocumentReader:
             "images": section["images"],
         }
 
+    def find_evidence_element(
+        self, section_id: str, snippet_text: str
+    ) -> dict[str, Any] | None:
+        """按章节与摘录文本反查最匹配的完整元素分块（段落/表格）。"""
+        needle = _clean_text(snippet_text).lower()
+        if not needle:
+            return None
+        candidates = [
+            el for el in self.elements if not section_id or el.get("section_id") == section_id
+        ]
+        if not candidates:
+            candidates = self.elements
+        prefix = needle[:80].rstrip("…")
+        for el in candidates:
+            el_text = str(el.get("text") or "").lower()
+            if prefix and prefix in el_text:
+                return el
+        tokens = [tok for tok in re.findall(r"[a-z0-9\u4e00-\u9fff]{3,}", needle)][:12]
+        if not tokens:
+            return None
+        best_el: dict[str, Any] | None = None
+        best_hits = 0
+        for el in candidates:
+            el_text = str(el.get("text") or "").lower()
+            hits = sum(1 for tok in tokens if tok in el_text)
+            if hits > best_hits:
+                best_hits = hits
+                best_el = el
+        if best_el is not None and best_hits >= max(2, len(tokens) // 3):
+            return best_el
+        return None
+
+    def find_evidence_location(
+        self, section_id: str, snippet_text: str
+    ) -> tuple[int | None, list[dict[str, Any]]]:
+        """按章节与摘录文本反查最匹配的元素页码与 PDF bboxes 坐标框。"""
+        el = self.find_evidence_element(section_id, snippet_text)
+        if el is None:
+            return None, []
+        return _page(el.get("page")) or None, list(el.get("bboxes") or [])
+
     def read_table_or_figure(
         self,
         section_id: str = "",
@@ -602,6 +737,7 @@ class DocumentReader:
                     else element["section_title"],
                     "page": element["page"],
                     "text": text,
+                    "bboxes": list(element.get("bboxes") or []),
                 }
             )
             if len(tables) >= max_items:
@@ -649,6 +785,39 @@ class DocumentReader:
             if len(images) >= max_items:
                 break
         return {"tables": tables, "images": images}
+
+
+def _extract_status_code(exc: Exception) -> int | None:
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int):
+        return status_code
+    resp = getattr(exc, "response", None)
+    resp_code = getattr(resp, "status_code", None)
+    return resp_code if isinstance(resp_code, int) else None
+
+
+def format_llm_error_hint(exc: Exception) -> str:
+    """将模型 API 异常转成用户可读的排查提示（避免吞掉 402/401/404 等真实原因）。"""
+    code = _extract_status_code(exc)
+    lowered = str(exc or "").lower()
+    if code == 402 or "insufficient_balance" in lowered or "insufficient balance" in lowered:
+        return "当前生成模型 API 余额不足（HTTP 402），请充值或在「模型 API 设置」中切换可用模型配置"
+    if (
+        code == 401
+        or "invalid_api_key" in lowered
+        or "invalid api key" in lowered
+        or "unauthorized" in lowered
+        or "authentication" in lowered
+    ):
+        return "当前生成模型 API Key 无效或鉴权失败（HTTP 401），请在「模型 API 设置」中检查密钥"
+    if code == 403 or "forbidden" in lowered:
+        return "当前生成模型 API 无访问权限（HTTP 403），请在「模型 API 设置」中检查配置"
+    if code == 404 or "model_not_found" in lowered:
+        return "配置的生成模型名称不存在（HTTP 404），请在「模型 API 设置」中检查模型名"
+    if code == 429 or "rate_limit" in lowered or "rate limit" in lowered:
+        return "当前生成模型 API 触发限流（HTTP 429），请稍后重试"
+    detail = re.sub(r"\s+", " ", str(exc or exc.__class__.__name__)).strip()
+    return f"生成模型 API 调用失败：{detail[:160]}"
 
 
 class ReadingAgent:
@@ -769,20 +938,28 @@ class ReadingAgent:
         snippet: dict[str, Any],
         category: str,
     ) -> dict[str, Any]:
+        matched_el = reader.find_evidence_element(section["section_id"], snippet["text"])
+        loc_page = (_page(matched_el.get("page")) or None) if matched_el else None
+        loc_bboxes = list(matched_el.get("bboxes") or []) if matched_el else []
+        page_start = loc_page or section["page_start"]
+        page_end = loc_page or section["page_end"]
         return {
             "category": category,
             "text": snippet["text"],
+            "element_id": str(matched_el.get("element_id") or "") if matched_el else "",
+            "paragraph_text": str(matched_el.get("text") or "") if matched_el else "",
             "matched_terms": list(snippet.get("matched") or []),
             "section_id": section["section_id"],
             "section_title": section["section_title"],
             "section_number": section["section_number"],
-            "page_start": section["page_start"],
-            "page_end": section["page_end"],
+            "page_start": page_start,
+            "page_end": page_end,
+            "bboxes": loc_bboxes,
             "citation": _citation(
                 reader.title,
                 section["section_title"],
-                section["page_start"],
-                section["page_end"],
+                page_start,
+                page_end,
             ),
         }
 
@@ -933,6 +1110,7 @@ class ReadingAgent:
                     limit=1,
                     fallback_first=1,
                 ):
+                    table_page = table.get("page") or section["page_start"]
                     notes.setdefault("experiments", []).append(
                         {
                             "category": "experiments",
@@ -941,13 +1119,15 @@ class ReadingAgent:
                             "section_id": section["section_id"],
                             "section_title": section["section_title"],
                             "section_number": section["section_number"],
-                            "page_start": section["page_start"],
-                            "page_end": section["page_end"],
+                            "page_start": table_page,
+                            "page_end": table_page or section["page_end"],
+                            "element_type": "table",
+                            "bboxes": list(table.get("bboxes") or []),
                             "citation": _citation(
                                 reader.title,
                                 section["section_title"],
-                                section["page_start"],
-                                section["page_end"],
+                                table_page,
+                                table_page or section["page_end"],
                             ),
                         }
                     )
@@ -977,6 +1157,7 @@ class ReadingAgent:
             "notes": notes,
             "summaries": summary["summaries"],
             "summary_status": summary["status"],
+            "summary_error": summary.get("error") or "",
             "key_terms": terms,
             "note_markdown": self._markdown(
                 reader, notes, terms, missing, focus=focus, summaries=summary["summaries"]
@@ -1043,8 +1224,11 @@ class ReadingAgent:
                 blocks.append("- 该模块无证据")
                 continue
             for item in items:
+                claim = _clean_text(item.get("claim"))
+                claim_prefix = f"要点：{claim}；原文：" if claim else ""
+                evidence_body = str(item.get("paragraph_text") or item["text"])[:900]
                 blocks.append(
-                    f"- [{item.get('evidence_id', 'E?')}] {item['text']}"
+                    f"- [{item.get('evidence_id', 'E?')}] {claim_prefix}{evidence_body}"
                     f"（{item['section_number']} {item['section_title']}，第 {item['page_start']} 页）"
                 )
 
@@ -1058,7 +1242,7 @@ class ReadingAgent:
             raw = _message_text(response)
         except Exception as exc:  # 模型不可用不阻塞精读
             logger.warning(f"精读归纳调用失败，回退抽取式结果：{exc}")
-            return {"summaries": {}, "status": "failed"}
+            return {"summaries": {}, "status": "failed", "error": format_llm_error_hint(exc)}
 
         data = _parse_json_object(raw)
         if not isinstance(data, dict):
@@ -1073,7 +1257,7 @@ class ReadingAgent:
                 value = data.get(label)
             if isinstance(value, dict):
                 value = value.get("text") or value.get("summary")
-            text = _clean_text(value)[:MAX_SUMMARY_CHARS]
+            text = _clean_markdown_text(value)[:MAX_SUMMARY_CHARS]
             if not text:
                 continue
             cited: list[str] = []
@@ -1109,7 +1293,8 @@ class ReadingAgent:
             lines.append(f"## {label}")
             summary = (summaries or {}).get(category)
             if summary and summary.get("text"):
-                lines.append(f"> {summary['text']}")
+                for summary_line in str(summary["text"]).splitlines():
+                    lines.append(f"> {summary_line}" if summary_line.strip() else ">")
                 lines.append("")
             items = notes.get(category, [])
             if not items:

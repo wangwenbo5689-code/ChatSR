@@ -5,7 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.services.reading_agent import DocumentReader, _clean_text, split_sentences
+from app.services.reading_agent import (
+    MAX_EVIDENCE_TEXT,
+    DocumentReader,
+    _clean_text,
+    split_sentences,
+)
 from app.services.reading_agent_gates import _extract_refs, _norm, _section_label, requested_targets
 from app.services.reading_agent_prompts import (
     READ_LIMIT,
@@ -160,12 +165,23 @@ class _ReadingSession:
         for section in self.reader.sections:
             if section["is_noise_section"]:
                 continue
-            for line in str(section["text"]).splitlines():
-                match = re.search(r"\(\s*(\d{1,2})\s*\)\s*$", line.strip())
+            raw_source = str(section.get("raw_text") or section["text"])
+            for line in raw_source.splitlines():
+                match = re.search(r"(?:\\tag\{\s*(\d{1,2})\s*\}|\(\s*(\d{1,2})\s*\))\s*$", line.strip())
                 if match:
-                    index["eq"].setdefault(match.group(1), set()).add(section["section_id"])
+                    num = match.group(1) or match.group(2)
+                    index["eq"].setdefault(num, set()).add(section["section_id"])
             for match in re.finditer(r"\bTable\s+(\d{1,2})\b", section["text"], flags=re.I):
                 index["table"].setdefault(match.group(1), set()).add(section["section_id"])
+        for element in getattr(self.reader, "elements", []) or []:
+            sec_id = str(element.get("section_id") or "").strip()
+            if not sec_id:
+                continue
+            el_text = str(element.get("text") or "")
+            if element.get("element_type") == "equation" or "\\tag{" in el_text:
+                for match in re.finditer(r"\\tag\{\s*(\d{1,2})\s*\}|\(\s*(\d{1,2})\s*\)\s*$", el_text):
+                    num = match.group(1) or match.group(2)
+                    index["eq"].setdefault(num, set()).add(sec_id)
         return index
 
     # ---- 工具实现 -------------------------------------------------------
@@ -236,26 +252,65 @@ class _ReadingSession:
             self.refs_seen[kind].update(refs[kind])
 
     def _remember(self, section: dict[str, Any], chunk: str) -> None:
-        """留存刚读过的可引用原句，避免模型为了抄原句反复重读同一节。"""
+        """留存刚读过的可引用段落/微段，避免模型孤立断句或反复重读同一节。"""
         if not chunk:
             return
         self._track_refs(chunk)
-        units = split_sentences(chunk)
-        units += [
-            _clean_text(line) for line in str(chunk).splitlines() if len(_clean_text(line)) >= 12
-        ]
+        norm_chunk = _clean_text(chunk).lower()
+        section_id = section["section_id"]
+
+        # 1) 优先取本节真实入库的 prose element 段落分块（与当前读取窗口有文本交集）
+        units: list[str] = []
+        for el in self.reader.elements:
+            if el.get("section_id") != section_id:
+                continue
+            el_type = str(el.get("element_type") or "text").lower()
+            if "table" in el_type or "figure" in el_type or "picture" in el_type:
+                continue
+            el_text = _clean_text(el.get("text"))
+            if len(el_text) < 20:
+                continue
+            probe = el_text[:80].lower()
+            tail_probe = el_text[-80:].lower() if len(el_text) > 80 else probe
+            if probe in norm_chunk or tail_probe in norm_chunk:
+                clipped = (
+                    el_text[:MAX_EVIDENCE_TEXT].rstrip() + "…"
+                    if len(el_text) > MAX_EVIDENCE_TEXT
+                    else el_text
+                )
+                if clipped not in units:
+                    units.append(clipped)
+
+        # 2) 若无对应 element 段落（如合成测试或纯文本兜底），把相邻 2-3 句合并成连贯微段
+        if not units:
+            sentences = split_sentences(chunk)
+            buf: list[str] = []
+            buf_len = 0
+            for sent in sentences:
+                if buf and (buf_len + len(sent) > 550 or len(buf) >= 3):
+                    units.append(" ".join(buf))
+                    buf = []
+                    buf_len = 0
+                buf.append(sent)
+                buf_len += len(sent)
+                if buf_len >= 220 and len(buf) >= 2:
+                    units.append(" ".join(buf))
+                    buf = []
+                    buf_len = 0
+            if buf:
+                units.append(" ".join(buf))
+            if len(units) < 2 and len(sentences) >= 2:
+                units = list(sentences)
+
         scored: list[tuple[int, str]] = []
         for unit in units:
-            if len(unit) > 600:
-                continue
-            if not unit:
+            if len(unit) > MAX_EVIDENCE_TEXT or not unit:
                 continue
             math_hits = len(re.findall(r"[=<>αβγμσ∇√^_0-9]", unit))
-            # 证据库同时是引用号的来源：整段长行降权，优先留可作引文的原句。
-            score = math_hits * 2 + min(len(unit), 200) - (150 if len(unit) > 400 else 0)
+            score = math_hits * 2 + min(len(unit), 360)
             scored.append((score, unit))
         scored.sort(key=lambda item: item[0], reverse=True)
-        bank = self.evidence_bank.setdefault(section["section_id"], [])
+        bank = self.evidence_bank.setdefault(section_id, [])
         for _, unit in scored:
             if unit in bank:
                 continue
@@ -287,15 +342,31 @@ class _ReadingSession:
             )
             self.section_digest[section["section_id"]] = _clean_text(best)[:200]
 
+    @staticmethod
+    def _search_tokens(keyword: str) -> list[str]:
+        low = str(keyword or "").strip().lower()
+        tokens = re.findall(r"[a-z0-9][a-z0-9_.-]{1,}|[\u4e00-\u9fff]{2,}", low)
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for tok in tokens:
+            if tok not in seen:
+                seen.add(tok)
+                deduped.append(tok)
+        return deduped
+
     def search(self, keyword: str, limit: int = 8) -> str:
         keyword = str(keyword or "").strip()
         if len(keyword) < 2:
             return "错误：keyword 至少两个字符。"
+        max_hits = max(1, min(int(limit or 8), 12))
         matches: list[str] = []
         seen: set[str] = set()
+        lower_kw = keyword.lower()
+
+        # 1) 优先精确子串匹配
         for section in self.reader.sections:
             for sentence in split_sentences(section["text"]):
-                if keyword.lower() not in sentence.lower():
+                if lower_kw not in sentence.lower():
                     continue
                 key = _norm(sentence)[:120]
                 if key in seen:
@@ -305,17 +376,55 @@ class _ReadingSession:
                     f"- [{self.section_alias(section['section_id'])} | {section['section_number']}"
                     f" {section['section_title']} | 第 {section['page_start']} 页] {sentence[:240]}"
                 )
-                if len(matches) >= max(1, min(int(limit or 8), 12)):
+                if len(matches) >= max_hits:
                     break
-            if len(matches) >= max(1, min(int(limit or 8), 12)):
+            if len(matches) >= max_hits:
                 break
+
+        # 2) 多词短语精确命中不足时，自动退回词元重叠打分（避免 “BLEU WMT” 等非相邻词返回 0 命中）
+        tokens = self._search_tokens(keyword)
+        if len(matches) < max_hits and len(tokens) >= 2:
+            min_required = min(len(tokens), 2)
+            scored_hits: list[tuple[int, int, str, str]] = []
+            for section in self.reader.sections:
+                for sentence in split_sentences(section["text"]):
+                    sent_low = sentence.lower()
+                    hit_count = sum(1 for tok in tokens if tok in sent_low)
+                    if hit_count < min_required:
+                        continue
+                    key = _norm(sentence)[:120]
+                    if key in seen:
+                        continue
+                    line = (
+                        f"- [{self.section_alias(section['section_id'])} | {section['section_number']}"
+                        f" {section['section_title']} | 第 {section['page_start']} 页] {sentence[:240]}"
+                    )
+                    scored_hits.append((hit_count, -len(sentence), key, line))
+            scored_hits.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            for _hits, _neg_len, key, line in scored_hits:
+                if key in seen:
+                    continue
+                seen.add(key)
+                matches.append(line)
+                if len(matches) >= max_hits:
+                    break
+
         if not matches:
-            # 章节正文已剥离表格文本，数字/指标类关键词要到表格元素里找。
+            # 章节正文已剥离表格文本，数字/指标类关键词要到表格元素里找（同样支持多词重叠）。
             table_hits = [
                 element
                 for element in self.reader.elements
                 if element.get("element_type") == "table"
-                and keyword.lower() in str(element.get("text") or "").lower()
+                and (
+                    lower_kw in str(element.get("text") or "").lower()
+                    or (
+                        len(tokens) >= 2
+                        and sum(
+                            1 for tok in tokens if tok in str(element.get("text") or "").lower()
+                        )
+                        >= min(len(tokens), 2)
+                    )
+                )
             ]
             if table_hits:
                 lines = [

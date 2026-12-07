@@ -83,8 +83,9 @@ class ReadingResultCache:
                 for key in keys:
                     self._store.pop(key, None)
                 count = len(keys)
-        # 文献变了，此前抽取的摘录也不再可信。
+        # 文献变了，此前抽取的摘录与对比缓存也不再可信。
         reading_memory_cache.invalidate(doc_hash)
+        comparison_result_cache.invalidate(doc_hash)
         return count
 
     def _prune(self, now: float) -> None:
@@ -140,8 +141,33 @@ class ReadingMemoryCache:
             self.hits += 1
             return self._copy(entry[1])
 
+    @staticmethod
+    def _merge_memory(old: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+        """合并同一文献的两次阅读摘录，保留旧节的同时纳入新读章节，避免定向追问丢弃新证据。"""
+        merged = copy.deepcopy(old)
+        old_bank = merged.setdefault("evidence_bank", {})
+        for sec_id, quotes in (incoming.get("evidence_bank") or {}).items():
+            existing = list(old_bank.get(sec_id) or [])
+            for quote in quotes or []:
+                if quote not in existing:
+                    existing.append(quote)
+            old_bank[sec_id] = existing[:10]
+
+        merged.setdefault("section_digest", {}).update(incoming.get("section_digest") or {})
+        merged.setdefault("table_bank", {}).update(incoming.get("table_bank") or {})
+        merged["tables_read"] = set(merged.get("tables_read") or set()) | set(
+            incoming.get("tables_read") or set()
+        )
+        merged["table_sections"] = set(merged.get("table_sections") or set()) | set(
+            incoming.get("table_sections") or set()
+        )
+        old_refs = merged.setdefault("refs_seen", {"eq": set(), "table": set()})
+        for kind, refs in (incoming.get("refs_seen") or {}).items():
+            old_refs[kind] = set(old_refs.get(kind) or set()) | set(refs or set())
+        return merged
+
     def put(self, doc_hash: Any, session: Any) -> None:
-        """会话结束时存一份快照；读到的内容越多越值得留，只有骨架时不覆盖更全的旧快照。"""
+        """会话结束时合并新抽到的摘录到文献记忆里，避免后续追问覆盖或丢弃新读章节。"""
         memory = {field: self._copy(getattr(session, field, None)) for field in MEMORY_FIELDS}
         bank = memory.get("evidence_bank") or {}
         if not bank:
@@ -150,8 +176,8 @@ class ReadingMemoryCache:
         now = time.monotonic()
         with self._lock:
             old = self._store.get(key)
-            if old is not None and len(old[1].get("evidence_bank") or {}) > len(bank):
-                return
+            if old is not None and old[0] > now:
+                memory = self._merge_memory(old[1], memory)
             self._store[key] = (now + self.ttl, memory)
             self._store.move_to_end(key)
             while len(self._store) > self.max_docs:
@@ -168,5 +194,92 @@ class ReadingMemoryCache:
             return int(removed)
 
 
+class ComparisonResultCache:
+    """多文献对比结果缓存：相同文献组合、维度与问题重复对比时毫秒级复用，任一文献变更时自动失效。"""
+
+    def __init__(self, *, ttl_seconds: int = 1800, max_entries: int = 48):
+        self.ttl = ttl_seconds
+        self.max_entries = max_entries
+        self._lock = threading.Lock()
+        self._store: OrderedDict[tuple[tuple[str, ...], tuple[str, ...], str, int], tuple[float, dict[str, Any]]] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def _key(
+        doc_ids: list[str],
+        aspects: list[str] | None,
+        question: str,
+        max_chars_per_section: int,
+    ) -> tuple[tuple[str, ...], tuple[str, ...], str, int]:
+        norm_docs = tuple(
+            dict.fromkeys(str(item or "").strip().lower() for item in (doc_ids or []) if str(item or "").strip())
+        )
+        norm_aspects = tuple(
+            dict.fromkeys(str(item or "").strip().lower() for item in (aspects or []) if str(item or "").strip())
+        )
+        return (norm_docs, norm_aspects, normalize_question(question), int(max_chars_per_section or 2400))
+
+    def get(
+        self,
+        doc_ids: list[str],
+        aspects: list[str] | None = None,
+        question: str = "",
+        max_chars_per_section: int = 2400,
+    ) -> dict[str, Any] | None:
+        key = self._key(doc_ids, aspects, question, max_chars_per_section)
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            entry = self._store.get(key)
+            if entry is None:
+                self.misses += 1
+                return None
+            self._store.move_to_end(key)
+            self.hits += 1
+            result = copy.deepcopy(entry[1])
+        result["cached"] = True
+        return result
+
+    def put(
+        self,
+        doc_ids: list[str],
+        aspects: list[str] | None,
+        question: str,
+        max_chars_per_section: int,
+        result: dict[str, Any],
+    ) -> None:
+        if not isinstance(result, dict) or not result.get("evidence_count"):
+            return
+        key = self._key(doc_ids, aspects, question, max_chars_per_section)
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            stored = copy.deepcopy(result)
+            stored.pop("cached", None)
+            self._store[key] = (now + self.ttl, stored)
+            self._store.move_to_end(key)
+            while len(self._store) > self.max_entries:
+                self._store.popitem(last=False)
+
+    def invalidate(self, doc_hash: str | None = None) -> int:
+        with self._lock:
+            if doc_hash is None:
+                count = len(self._store)
+                self._store.clear()
+                return count
+            wanted = str(doc_hash).strip().lower()
+            keys = [key for key in self._store if wanted in key[0]]
+            for key in keys:
+                self._store.pop(key, None)
+            return len(keys)
+
+    def _prune(self, now: float) -> None:
+        expired = [key for key, (deadline, _) in self._store.items() if deadline <= now]
+        for key in expired:
+            self._store.pop(key, None)
+
+
 reading_result_cache = ReadingResultCache()
 reading_memory_cache = ReadingMemoryCache()
+comparison_result_cache = ComparisonResultCache()

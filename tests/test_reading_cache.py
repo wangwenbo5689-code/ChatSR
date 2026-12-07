@@ -44,6 +44,35 @@ class ReadingCacheTests(unittest.TestCase):
         cache.put("doc", "q", "auto", {"evidence_count": 0})
         self.assertIsNone(cache.get("doc", "q", "auto"))
 
+    def test_memory_cache_merges_newly_read_sections(self):
+        from types import SimpleNamespace
+
+        from app.services.reading_cache import ReadingMemoryCache
+
+        cache = ReadingMemoryCache(ttl_seconds=60, max_docs=4)
+        first = SimpleNamespace(
+            evidence_bank={"s1": ["q1"], "s2": ["q2"], "s3": ["q3"]},
+            section_digest={"s1": "d1"},
+            table_bank={},
+            tables_read=set(),
+            table_sections=set(),
+            refs_seen={"eq": {"1"}, "table": set()},
+        )
+        followup = SimpleNamespace(
+            evidence_bank={"s4": ["q4"]},
+            section_digest={"s4": "d4"},
+            table_bank={"t1": ["row1"]},
+            tables_read={"t1"},
+            table_sections={"s4"},
+            refs_seen={"eq": {"2"}, "table": {"1"}},
+        )
+        cache.put("doc-1", first)
+        cache.put("doc-1", followup)
+        merged = cache.get("doc-1")
+        self.assertEqual(set(merged["evidence_bank"].keys()), {"s1", "s2", "s3", "s4"})
+        self.assertEqual(merged["refs_seen"]["eq"], {"1", "2"})
+        self.assertIn("t1", merged["tables_read"])
+
 
 class ChatServiceProgressTests(unittest.TestCase):
     def test_progress_frames_precede_result(self):

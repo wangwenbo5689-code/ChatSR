@@ -37,25 +37,56 @@ def build_reading_answer(
     sources: list[dict[str, Any]] = []
     citation_lines: list[str] = []
     index_of: dict[str, int] = {}
+    group_index: dict[tuple[Any, ...], int] = {}
 
     for category in CATEGORY_ORDER:
         for item in notes.get(category, []) or []:
             evidence_id = str(item.get("evidence_id") or "")
             if not evidence_id or evidence_id in index_of:
                 continue
+            element_id = str(item.get("element_id") or "").strip()
+            paragraph_text = str(item.get("paragraph_text") or "").strip()
+            if element_id:
+                group_key: tuple[Any, ...] = ("elem", element_id)
+            elif paragraph_text:
+                group_key = (
+                    "para",
+                    str(item.get("section_title") or ""),
+                    item.get("page_start"),
+                    paragraph_text[:120],
+                )
+            else:
+                group_key = ("ev", evidence_id)
+
+            existing_idx = group_index.get(group_key)
+            if existing_idx is not None:
+                index_of[evidence_id] = existing_idx
+                if item.get("bboxes"):
+                    existing_source = sources[existing_idx - 1]
+                    merged = list(existing_source.get("bboxes") or [])
+                    for box in item["bboxes"]:
+                        if box not in merged:
+                            merged.append(box)
+                    if merged:
+                        existing_source["bboxes"] = merged
+                continue
+
             index = len(sources) + 1
             index_of[evidence_id] = index
-            sources.append(
-                {
-                    "index": index,
-                    "source": "reading_agent",
-                    "doc_title": result.get("title") or "",
-                    "section_title": item.get("section_title") or "",
-                    "page": item.get("page_start"),
-                    "element_type": item.get("element_type") or "text",
-                    "text": item.get("text") or "",
-                }
-            )
+            group_index[group_key] = index
+            source_entry: dict[str, Any] = {
+                "index": index,
+                "source": "reading_agent",
+                "doc_hash": result.get("doc_hash") or "",
+                "doc_title": result.get("title") or "",
+                "section_title": item.get("section_title") or "",
+                "page": item.get("page_start"),
+                "element_type": item.get("element_type") or "text",
+                "text": paragraph_text or item.get("text") or "",
+            }
+            if item.get("bboxes"):
+                source_entry["bboxes"] = list(item["bboxes"])
+            sources.append(source_entry)
             citation_lines.append(f"[{index}] {item.get('citation') or ''}")
 
     def map_marks(text: str) -> str:
@@ -63,11 +94,19 @@ def build_reading_answer(
             index = index_of.get(match.group(1))
             return f"[{index}]" if index else ""
 
-        return re.sub(r"\[(E\d+)\]", repl, str(text or ""))
+        mapped = re.sub(r"\[(E\d+)\]", repl, str(text or ""))
+        return re.sub(r"(\[\d+\])(?:\s*\1)+", r"\1", mapped)
 
     lines: list[str] = []
+    llm_error = str(result.get("llm_error") or result.get("summary_error") or "").strip()
+    summary_status = str(result.get("summary_status") or "").strip().lower()
     fallback_reason = str(result.get("fallback_reason") or "").strip()
-    if fallback_reason:
+    if llm_error:
+        lines.append(
+            f"> {llm_error}。以下先为你提取该文献各模块的原文关键摘录，恢复模型后可重新生成综合归纳。"
+        )
+        lines.append("")
+    elif fallback_reason:
         lines.append(
             "> 本次自主精读没有完成，已切换为快速精读模式；"
             "换个更具体的问法（点明小节或公式）再试，通常会得到更细的归纳。"
@@ -85,7 +124,15 @@ def build_reading_answer(
             lines.append(text)
         else:
             items = notes.get(category, []) or []
-            if items:
+            if items and (llm_error or summary_status in {"failed", "skipped", "disabled"}):
+                for item in items[:3]:
+                    idx = index_of.get(str(item.get("evidence_id") or ""))
+                    snippet = re.sub(r"\s+", " ", str(item.get("text") or "")).strip()
+                    if len(snippet) > 220:
+                        snippet = snippet[:220].rstrip() + "…"
+                    mark = f" [{idx}]" if idx else ""
+                    lines.append(f"- {snippet}{mark}")
+            elif items:
                 first = index_of.get(str(items[0].get("evidence_id") or ""))
                 tail = f"，原文见 [{first}]" if first else ""
                 lines.append(f"模型判定该模块证据不足以归纳{tail}。")

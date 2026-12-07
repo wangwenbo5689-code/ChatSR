@@ -30,6 +30,7 @@ from app.services.reading_agent import (
     _clean_text,
     _message_text,
     _parse_json_object,
+    format_llm_error_hint,
 )
 from app.services.reading_agent_gates import (  # noqa: F401 - 转发导出，旧导入路径保持可用
     APPENDIX_TITLE_KEYS as APPENDIX_TITLE_KEYS,
@@ -87,6 +88,31 @@ from app.services.reading_agent_prompts import (
 from app.services.reading_agent_session import _ReadingSession
 from app.services.reading_cache import reading_memory_cache
 
+LLM_FATAL_PREFIX = "LLM_FATAL: "
+
+_FATAL_LLM_ERROR_TOKENS = (
+    "401",
+    "402",
+    "403",
+    "404",
+    "insufficient_balance",
+    "insufficient balance",
+    "invalid_api_key",
+    "invalid api key",
+    "authentication",
+    "unauthorized",
+    "model_not_found",
+)
+
+
+def _is_fatal_llm_error(exc: Exception) -> bool:
+    """鉴权/余额/模型不存在等不可通过重试恢复的错误，应立即快速失败并回退。"""
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code in {400, 401, 402, 403, 404}:
+        return True
+    lowered = str(exc or "").lower()
+    return any(token in lowered for token in _FATAL_LLM_ERROR_TOKENS)
+
 
 class AgenticReadingAgent:
     """模型自主决定阅读路径的精读 Agent，输出结构与确定性流水线兼容。"""
@@ -122,12 +148,17 @@ class AgenticReadingAgent:
         reader = DocumentReader(self.retriever, doc_id)
         session = _ReadingSession(reader, char_budget=MAX_CHARS, max_steps=self.max_steps)
         art = reader.read_table_or_figure(max_items=4)
+        total_tables = sum(
+            1
+            for element in getattr(reader, "elements", [])
+            if "table" in str(element.get("element_type") or "").lower()
+        )
         doc_meta = {
             "title": reader.title,
             "year": reader.year,
             "section_count": len([s for s in reader.sections if not s["is_noise_section"]]),
             "chunk_count": sum(s["chunk_count"] for s in reader.sections),
-            "table_count": len(art["tables"]),
+            "table_count": max(total_tables, len(art["tables"])),
             "image_count": len(art["images"]),
         }
         intent = "；".join(bit for bit in [focus and f"侧重：{focus}", question] if bit)
@@ -167,6 +198,7 @@ class AgenticReadingAgent:
         step = 0
         soft_cap = self.max_steps
         llm_errors = 0
+        fatal_error: str | None = None
         while True:
             step += 1
             if step > soft_cap:
@@ -185,7 +217,12 @@ class AgenticReadingAgent:
                 )
                 raw = _message_text(response)
             except Exception as exc:
-                # 单次网络 / 服务端错误不应让整次精读回退：退避后重跑同一轮。
+                # 鉴权、余额不足、模型不存在等错误重试无意义，立即中断以便路由快速回退。
+                if _is_fatal_llm_error(exc):
+                    fatal_error = format_llm_error_hint(exc)
+                    logger.warning(f"工具循环精读遇到不可恢复的模型错误，立即中止：{exc}")
+                    break
+                # 单次网络 / 服务端瞬时错误不应让整次精读回退：退避后重跑同一轮。
                 llm_errors += 1
                 logger.warning(f"工具循环精读调用失败（第 {step} 步，第 {llm_errors} 次）：{exc}")
                 if llm_errors > MAX_LLM_RETRIES:
@@ -202,6 +239,8 @@ class AgenticReadingAgent:
                 if session.invalid_steps >= 3:
                     break
                 continue
+            # 本轮输出为合法 JSON，重置连续格式错误计数。
+            session.invalid_steps = 0
 
             if isinstance(payload.get("final"), dict):
                 self._normalize_final(payload["final"], session)
@@ -286,6 +325,8 @@ class AgenticReadingAgent:
                 session.last_result += "\n读取预算已用尽，必须提交 final。"
 
         if not final_payload:
+            if fatal_error:
+                raise ValueError(f"{LLM_FATAL_PREFIX}{fatal_error}")
             raise ValueError("模型未在步数预算内提交结论")
 
         notes, verification = self._verify_notes(reader, final_payload)
@@ -362,6 +403,8 @@ class AgenticReadingAgent:
                 raw = _message_text(response)
             except Exception as exc:
                 logger.warning(f"全文模式调用失败：{exc}")
+                if _is_fatal_llm_error(exc):
+                    raise ValueError(f"{LLM_FATAL_PREFIX}{format_llm_error_hint(exc)}") from exc
                 return None
             payload = _parse_json_object(raw)
             if isinstance(payload, dict) and isinstance(payload.get("final"), dict):
@@ -429,7 +472,11 @@ class AgenticReadingAgent:
             for group in requested_targets(intent, reader)
             for display in [_section_display(group["sections"][0])]
         ]
-        summary = agent._summarize(reader, notes, focus, required=required)
+        summary = agent._summarize(reader, notes, intent or focus, required=required)
+        if summary["status"] != "ok":
+            fallback_summaries = self._fallback_claim_summaries(notes)
+            if fallback_summaries:
+                summary = {"summaries": fallback_summaries, "status": "fallback"}
         summary = ensure_requested_in_summary(summary, notes, intent, reader)
         citations = list(dict.fromkeys(item["citation"] for item in all_evidence))
         return {
@@ -472,6 +519,28 @@ class AgenticReadingAgent:
             "review": _clean_text(final_payload.get("review"))[:300],
         }
 
+    @staticmethod
+    def _fallback_claim_summaries(
+        notes: dict[str, list[dict[str, Any]]],
+    ) -> dict[str, dict[str, Any]]:
+        """当最终归纳 LLM 调用失败时，利用已核验的逐条 claim 拼接可读摘要，避免丢失精读成果。"""
+        summaries: dict[str, dict[str, Any]] = {}
+        for category in DEFAULT_ORDER:
+            parts: list[str] = []
+            cites: list[str] = []
+            for item in notes.get(category, []) or []:
+                claim = _clean_text(item.get("claim"))
+                eid = str(item.get("evidence_id") or "").strip()
+                if not claim:
+                    continue
+                suffix = f" [{eid}]" if eid else ""
+                parts.append(f"{claim.rstrip('。；;')}{suffix}")
+                if eid and eid not in cites:
+                    cites.append(eid)
+            if parts:
+                summaries[category] = {"text": "；".join(parts) + "。", "citations": cites}
+        return summaries
+
     # ---- 结论质量反馈 --------------------------------------------------
     @staticmethod
     def _reject_final(
@@ -505,7 +574,8 @@ class AgenticReadingAgent:
         elif tool == "list_elements":
             text = "正在查看表格与配图清单"
         elif tool == "search":
-            text = f"正在原文中检索 “{str(args.get('query') or '')[:30]}”"
+            keyword = str(args.get("keyword") or args.get("query") or "")[:30]
+            text = f"正在原文中检索 “{keyword}”"
         elif tool == "list_sections":
             text = "正在梳理论文结构"
         else:
@@ -567,19 +637,21 @@ class AgenticReadingAgent:
             raw = [raw]
         if not isinstance(raw, list) or not raw:
             raw = [{"tool": payload.get("tool"), "args": payload.get("args")}]
+        top_why = _clean_text(payload.get("why"))[:160]
         calls: list[dict[str, Any]] = []
         for item in raw[:MAX_CALLS_PER_STEP]:
             if not isinstance(item, dict):
                 continue
             args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            item_why = _clean_text(item.get("why"))[:160] or top_why
             calls.append(
                 {
                     "tool": str(item.get("tool") or "").strip(),
                     "args": args,
-                    "why": _clean_text(item.get("why"))[:160],
+                    "why": item_why,
                 }
             )
-        return calls or [{"tool": "", "args": {}, "why": ""}]
+        return calls or [{"tool": "", "args": {}, "why": top_why}]
 
     # ---- 工具分派 ------------------------------------------------------
     def _call_tool(self, session: _ReadingSession, tool: str, args: dict[str, Any]) -> str:
@@ -634,7 +706,7 @@ class AgenticReadingAgent:
             for quote in quotes:
                 if not isinstance(quote, dict):
                     continue
-                text = _clean_text(quote.get("text"))[:600]
+                text = _clean_text(quote.get("text"))[:1000]
                 section_id = str(quote.get("section_id") or "").strip()
                 if len(text) < 12:
                     unverified += 1
@@ -660,23 +732,35 @@ class AgenticReadingAgent:
                     continue
                 if len(notes[category]) >= MAX_NOTES_PER_CATEGORY:
                     break
+                matched_el = reader.find_evidence_element(located["section_id"], text)
+                loc_page = (
+                    max(1, int(float(matched_el["page"])))
+                    if matched_el and matched_el.get("page")
+                    else None
+                )
+                loc_bboxes = list(matched_el.get("bboxes") or []) if matched_el else []
+                page_start = loc_page or located["page_start"]
+                page_end = loc_page or located["page_end"]
                 evidence = {
                     "category": category,
                     "text": text,
+                    "element_id": str(matched_el.get("element_id") or "") if matched_el else "",
+                    "paragraph_text": str(matched_el.get("text") or "") if matched_el else "",
                     "claim": claim,
                     "claims": [claim] if claim else [],
                     "matched_terms": [],
                     "section_id": located["section_id"],
                     "section_title": located["section_title"],
                     "section_number": located["section_number"],
-                    "page_start": located["page_start"],
-                    "page_end": located["page_end"],
+                    "page_start": page_start,
+                    "page_end": page_end,
                     "element_type": located.get("element_type", "text"),
+                    "bboxes": loc_bboxes,
                     "citation": _citation(
                         reader.title,
                         located["section_title"],
-                        located["page_start"],
-                        located["page_end"],
+                        page_start,
+                        page_end,
                     ),
                 }
                 seen[key] = evidence

@@ -23,9 +23,11 @@ from app.api.route_utils import (
     require_valid_identifier,
 )
 from app.services.chat_attachment_service import ChatAttachmentError
+from app.services.comparison_agent import ASPECTS, ComparisonAgent
+from app.services.comparison_chat import detect_comparison_intent
 from app.services.reading_agent import ReadingAgent
 from app.services.reading_agent_agentic import AgenticReadingAgent
-from app.services.reading_cache import reading_result_cache
+from app.services.reading_cache import comparison_result_cache, reading_result_cache
 from app.services.reading_chat import detect_reading_intent
 
 router = APIRouter()
@@ -44,6 +46,9 @@ def _build_chat_stream_form(
     scope_favorite_only: bool = Form(False),
     attachment_id: str | None = Form(None),
     kb_retrieval_enabled: bool = Form(True),
+    deep_mode: bool = Form(False),
+    compare_mode: bool = Form(False),
+    comparison_aspects_json: str = Form("[]"),
 ) -> ChatStreamForm:
     return ChatStreamForm(
         message=message,
@@ -58,6 +63,9 @@ def _build_chat_stream_form(
         scope_favorite_only=scope_favorite_only,
         attachment_id=attachment_id,
         kb_retrieval_enabled=kb_retrieval_enabled,
+        deep_mode=deep_mode,
+        compare_mode=compare_mode,
+        comparison_aspects_json=comparison_aspects_json,
     )
 
 
@@ -143,17 +151,119 @@ def chat_stream(
             favorite_only=form.scope_favorite_only,
         )
 
-    reading_target = None
+    deep_mode = bool(form.deep_mode)
+    compare_mode = bool(form.compare_mode)
+    comparison_target = None
     if (
         not attachment
         and kb_retrieval_enabled
-        and len(selected_doc_paths) == 1
-        and detect_reading_intent(message)
         and context.model is not None
+        and 2 <= len(selected_doc_paths) <= 5
+        and (compare_mode or detect_comparison_intent(message))
     ):
-        doc_hash = context.kb_service.doc_hash_for_path(selected_doc_paths[0])
         llm = getattr(context.model, "llm", None)
         retriever = getattr(context.model, "hierarchical_retriever", None)
+        doc_hashes: list[str] = []
+        for path in selected_doc_paths:
+            h = context.kb_service.doc_hash_for_path(path) or ""
+            if h and h not in doc_hashes:
+                doc_hashes.append(h)
+        raw_aspects = parse_scope_tags(form.comparison_aspects_json)
+        valid_aspects = [a.lower() for a in raw_aspects if a.lower() in ASPECTS] or None
+        if len(doc_hashes) >= 2 and retriever is not None:
+
+            def _comparison_target(
+                _message: str = message,
+                _hashes: list[str] = doc_hashes,
+                _aspects: list[str] | None = valid_aspects,
+                _llm=llm,
+                _retriever=retriever,
+                _use_cache: bool = not compare_mode,
+            ):
+                if _use_cache:
+                    cached = comparison_result_cache.get(_hashes, _aspects, _message, 2400)
+                    if cached is not None:
+                        yield {"type": "matrix", "data": cached}
+                        yield {
+                            "type": "done",
+                            "synthesis_mode": cached.get("synthesis_mode") or "extractive",
+                            "synthesis_markdown": cached.get("synthesis_markdown") or "",
+                            "cached": True,
+                        }
+                        return
+                agent = ComparisonAgent(_retriever, llm=_llm)
+                matrix_snapshot = None
+                for event in agent.stream_run(
+                    _hashes, aspects=_aspects, question=_message, max_chars_per_section=2400
+                ):
+                    if isinstance(event, dict) and event.get("type") == "matrix":
+                        matrix_snapshot = dict(event.get("data") or {})
+                    elif (
+                        isinstance(event, dict)
+                        and event.get("type") == "done"
+                        and matrix_snapshot is not None
+                    ):
+                        final_snap = dict(matrix_snapshot)
+                        final_snap["synthesis_mode"] = event.get("synthesis_mode") or "extractive"
+                        final_snap["synthesis_markdown"] = event.get("synthesis_markdown") or ""
+                        comparison_result_cache.put(_hashes, _aspects, _message, 2400, final_snap)
+                    yield event
+
+            comparison_target = _comparison_target
+
+    reading_target = None
+    if (
+        comparison_target is None
+        and not attachment
+        and kb_retrieval_enabled
+        and context.model is not None
+        and (deep_mode or (len(selected_doc_paths) == 1 and detect_reading_intent(message)))
+    ):
+        llm = getattr(context.model, "llm", None)
+        retriever = getattr(context.model, "hierarchical_retriever", None)
+        doc_hash = ""
+        if len(selected_doc_paths) == 1:
+            doc_hash = context.kb_service.doc_hash_for_path(selected_doc_paths[0]) or ""
+        elif deep_mode and retriever is not None:
+            # 深度推导模式下未手动锁单篇时：优先按问题匹配论文标题，其次承接会话焦点论文
+            msg_lower = message.lower()
+            for rec in getattr(retriever, "list_paper_records", lambda: [])() or []:
+                meta = dict((rec or {}).get("metadata") or {})
+                title = str(meta.get("title") or meta.get("paper_title") or "").strip()
+                fname = str(meta.get("file_name") or "").strip()
+                cand_hash = str(meta.get("doc_hash") or "").strip().lower()
+                if not cand_hash:
+                    continue
+                short_tokens = [
+                    tok for tok in (title.lower(), fname.lower().removesuffix(".pdf")) if len(tok) >= 4
+                ]
+                if any(tok in msg_lower for tok in short_tokens):
+                    doc_hash = cand_hash
+                    break
+                # 常见简称兜底（如 ddpm / bert / resnet / gpt-3 / react / self-rag / transformer）
+                alias_map = {
+                    "ddpm": "denoising diffusion probabilistic",
+                    "transformer": "attention is all you need",
+                    "resnet": "deep residual learning",
+                    "gpt-3": "language models are few-shot",
+                    "cot": "chain-of-thought",
+                    "self-rag": "self-rag",
+                    "react": "react",
+                    "bert": "bert",
+                }
+                for alias, needle in alias_map.items():
+                    if alias in msg_lower and needle in title.lower():
+                        doc_hash = cand_hash
+                        break
+                if doc_hash:
+                    break
+            if not doc_hash:
+                with context.session_lock:
+                    sess = context.sessions.get(session_id) or {}
+                    active = ((sess.get("meta") or {}).get("memory") or {}).get("active_papers") or []
+                    if len(active) == 1 and active[0].get("doc_hash"):
+                        doc_hash = str(active[0]["doc_hash"]).strip().lower()
+
         if doc_hash and llm is not None and retriever is not None:
 
             def _reading_target(
@@ -178,12 +288,21 @@ def chat_stream(
                     result = AgenticReadingAgent(_retriever, _llm, on_progress=_report).run(
                         _doc, question=_message, mode="auto"
                     )
+                    reading_result_cache.put(_doc, _message, "auto", result)
                 except (ValueError, KeyError) as exc:
-                    logger.warning(f"自主精读未完成，回退经典精读流水线：{exc}")
-                    _report("自主精读未完成，切换到快速精读")
-                    result = ReadingAgent(_retriever, llm=_llm).run(_doc, focus=_message)
-                    result["fallback_reason"] = str(exc)[:200]
-                reading_result_cache.put(_doc, _message, "auto", result)
+                    raw_err = str(exc)
+                    if raw_err.startswith("LLM_FATAL: "):
+                        clean_reason = raw_err[len("LLM_FATAL: ") :].strip()
+                        logger.warning(f"自主精读模型不可用，切换原文摘录模式：{clean_reason}")
+                        _report("模型 API 不可用，已切换为原文摘录模式")
+                        result = ReadingAgent(_retriever, llm=None).run(_doc, focus=_message)
+                        result["fallback_reason"] = clean_reason
+                        result["llm_error"] = clean_reason
+                    else:
+                        logger.warning(f"自主精读未完成，回退经典精读流水线：{exc}")
+                        _report("自主精读未完成，切换到快速精读")
+                        result = ReadingAgent(_retriever, llm=_llm).run(_doc, focus=_message)
+                        result["fallback_reason"] = raw_err[:200]
                 return result
 
             reading_target = _reading_target
@@ -220,6 +339,7 @@ def chat_stream(
             attachment_service=context.chat_attachment_service,
             kb_retrieval_enabled=kb_retrieval_enabled,
             reading_target=reading_target,
+            comparison_target=comparison_target,
         ),
         media_type="text/event-stream",
         headers={

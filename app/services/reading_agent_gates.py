@@ -145,22 +145,75 @@ def formula_tokens(text: str) -> set[str]:
     return {match.group(0).replace(" ", "").lower() for match in _FORMULA_TOKEN_RE.finditer(text)}
 
 
+_ROMAN_SECTION_RE = re.compile(
+    r"(?:第\s*|\bSection\s+|\bSec\.?\s*)([IVX]{1,4})(?:\s*节|\b)", re.IGNORECASE
+)
+_FORMULA_CLAUSE_KEYWORDS = ("公式", "推导", "目标函数", "损失函数", "方程", "equation", "formula")
+
+
+def _target_asks_for_formula(question: str, target_number: str, section_target_count: int) -> bool:
+    """判断用户是否针对该具体小节要求了公式，避免把全句里的“公式”误套到实验/BLEU 小节。"""
+    text = str(question or "")
+    lowered = text.lower()
+    if not any(keyword in lowered for keyword in _FORMULA_CLAUSE_KEYWORDS):
+        return False
+    if section_target_count <= 1:
+        return True
+    if not target_number:
+        return False
+    clauses = re.split(r"[、，,；;。]|(?:\s*(?:和|以及|与)\s*)", text)
+    for clause in clauses:
+        if target_number.lower() in clause.lower():
+            clause_lower = clause.lower()
+            if any(keyword in clause_lower for keyword in _FORMULA_CLAUSE_KEYWORDS):
+                return True
+    return False
+
+
 def requested_targets(question: str, reader: DocumentReader) -> list[dict[str, Any]]:
-    """解析用户点名的内容：带编号的小节（3.4）与附录，映射到索引里的章节。
+    """解析用户点名的内容：带编号的小节（3.4 / 第 III 节）与附录，映射到索引里的章节。
 
     闸门、状态卡、归纳约束共用这一份解析，避免三处各写一套正则。
     """
     text = str(question or "")
     numbers = list(dict.fromkeys(re.findall(r"\b\d{1,2}(?:\.\d{1,2})+\b", text)))[:5]
+    romans = [
+        match.group(1).upper()
+        for match in _ROMAN_SECTION_RE.finditer(text)
+        if match.group(1).upper() in {"I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"}
+    ]
+    for roman in dict.fromkeys(romans):
+        if len(numbers) >= 6:
+            break
+        if roman not in numbers:
+            numbers.append(roman)
     targets: list[dict[str, Any]] = []
     for number in numbers:
         sections = [
             section
             for section in reader.sections
-            if not section["is_noise_section"] and _section_label(section) == number
+            if not section["is_noise_section"]
+            and (
+                _section_label(section).upper() == number.upper()
+                or str(section.get("section_title") or "")
+                .strip()
+                .upper()
+                .startswith(f"{number.upper()} ")
+                or str(section.get("section_title") or "")
+                .strip()
+                .upper()
+                .startswith(f"{number.upper()}.")
+            )
         ]
         if sections:
-            targets.append({"label": f"{number} 节", "sections": sections, "kind": "section"})
+            targets.append(
+                {
+                    "label": f"{number} 节",
+                    "number": number,
+                    "sections": sections,
+                    "kind": "section",
+                }
+            )
     wants_appendix = "附录" in text or "appendix" in text.lower()
     if wants_appendix:
         appendix_sections = _appendix_sections(reader.sections)
@@ -168,6 +221,7 @@ def requested_targets(question: str, reader: DocumentReader) -> list[dict[str, A
             targets.append(
                 {
                     "label": "附录推导",
+                    "number": "",
                     "sections": appendix_sections,
                     "kind": "appendix",
                 }
@@ -321,7 +375,9 @@ def final_feedback(
             "逐字复制原句（表格行可整行复制）替换它们。",
         )
     logger.debug(f"final 质量校验：section_ids={sorted(section_ids)} bad={bad_quotes[:3]}")
-    for group in requested_targets(session.question, reader):
+    targets_groups = requested_targets(session.question, reader)
+    section_target_count = sum(1 for item in targets_groups if item["kind"] == "section")
+    for group in targets_groups:
         targets = group["sections"]
         used = [section for section in targets if section["section_id"] in verified_sections]
         if not used:
@@ -351,7 +407,9 @@ def final_feedback(
                 f"用户点名要 {group['label']}，但 {display} 还没读；"
                 "请先 read_section 读它，再引用其中原句。",
             )
-        if group["kind"] == "section" and "公式" in session.question:
+        if group["kind"] == "section" and _target_asks_for_formula(
+            session.question, str(group.get("number") or ""), section_target_count
+        ):
             claims = [
                 claim for section in used for claim in section_claims.get(section["section_id"], [])
             ]
@@ -569,6 +627,12 @@ def locate(
     return None, False
 
 
+def _fuzzy_tokens(text: str) -> set[str]:
+    """同时支持英文词元与中文字符，避免纯中文引文无法模糊定位。"""
+    normed = _norm(text)
+    return set(re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", normed))
+
+
 def fuzzy_locate(
     reader: DocumentReader, section_id: str, text: str
 ) -> tuple[dict[str, Any] | None, bool, str | None]:
@@ -576,7 +640,7 @@ def fuzzy_locate(
 
     命中后引用文本换成原文句，避免把模型重写的公式当成原文。
     """
-    target_tokens = set(re.findall(r"[a-z0-9]+", _norm(text)))
+    target_tokens = _fuzzy_tokens(text)
     if len(target_tokens) < 4:
         return None, False, None
     target_section = reader.find_section(section_id) if section_id else None
@@ -586,11 +650,11 @@ def fuzzy_locate(
         units = split_sentences(section["text"])
         units += [
             _clean_text(line)
-            for line in str(section["text"]).splitlines()
+            for line in str(section.get("raw_text") or section["text"]).splitlines()
             if len(_clean_text(line)) >= 8
         ]
         for unit in units:
-            unit_tokens = set(re.findall(r"[a-z0-9]+", _norm(unit)))
+            unit_tokens = _fuzzy_tokens(unit)
             if len(unit_tokens) < 4:
                 continue
             score = len(target_tokens & unit_tokens) / len(target_tokens)
@@ -620,7 +684,7 @@ def fuzzy_locate(
             continue
         for line in str(element.get("text") or "").splitlines():
             unit = _clean_text(line)
-            unit_tokens = set(re.findall(r"[a-z0-9]+", _norm(unit)))
+            unit_tokens = _fuzzy_tokens(unit)
             if not unit_tokens:
                 continue
             score = len(target_tokens & unit_tokens) / len(target_tokens)
