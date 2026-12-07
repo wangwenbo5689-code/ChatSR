@@ -275,10 +275,12 @@ class RagGenerationService:
     def _build_reference_tail(self, response: str, reference_results) -> str:
         return self._render_reference_tail(response, reference_results)[0]
 
-    def _render_reference_tail(self, response: str, reference_results) -> tuple[str, list[dict]]:
+    def _render_reference_tail(
+        self, response: str, reference_results, reference_meta: dict[int, dict] | None = None
+    ) -> tuple[str, list[dict]]:
         selected_results, resolution = self._resolve_citation_selection(response, reference_results)
         self._warn_out_of_range_markers(response, len(reference_results or []))
-        sources = self._collect_source_details(selected_results)
+        sources = self._collect_source_details(selected_results, reference_meta=reference_meta)
         ordered_sources = [item["source"] for item in sources]
         note = ""
         if not ordered_sources:
@@ -326,15 +328,19 @@ class RagGenerationService:
                 text = text[:stop_index].strip()
         return text.strip()
 
-    def _collect_source_details(self, reference_results) -> list[dict]:
+    def _collect_source_details(
+        self, reference_results, reference_meta: dict[int, dict] | None = None
+    ) -> list[dict]:
         """按来源聚合同一章节/页的多个 chunk，输出与引用编号一一对应的原文段。"""
         groups: dict[str, dict] = {}
         order: list[str] = []
         seen_texts: dict[str, set[str]] = {}
+        meta_lookup = reference_meta if isinstance(reference_meta, dict) else {}
         for item in reference_results or []:
             parsed = self._parse_reference_payload(item)
             if not parsed:
                 continue
+            orig_index = self._extract_source_index(item)
             source, passage = parsed
             if not source:
                 continue
@@ -356,10 +362,21 @@ class RagGenerationService:
                     "section_title": section_title.strip(),
                     "page": page,
                     "element_type": "table" if is_table else "text",
+                    "doc_hash": "",
+                    "bboxes": [],
+                    "ref_indexes": [],
                     "texts": [],
                 }
                 seen_texts[source] = set()
                 order.append(source)
+            if orig_index is not None:
+                if orig_index not in groups[source]["ref_indexes"]:
+                    groups[source]["ref_indexes"].append(orig_index)
+                extra = meta_lookup.get(orig_index) or {}
+                if extra.get("doc_hash") and not groups[source]["doc_hash"]:
+                    groups[source]["doc_hash"] = str(extra["doc_hash"])
+                if extra.get("bboxes"):
+                    groups[source]["bboxes"].extend(extra["bboxes"][:12])
             if passage:
                 passage = self._clean_source_passage(passage)
             if passage and passage not in seen_texts[source]:
@@ -372,24 +389,29 @@ class RagGenerationService:
             merged = "\n\n".join(group["texts"]).strip()
             if len(merged) > MAX_SOURCE_DETAIL_CHARS:
                 merged = merged[:MAX_SOURCE_DETAIL_CHARS].rstrip() + "\n…（原文过长，已截断）"
-            details.append(
-                {
-                    "index": index,
-                    "source": group["source"],
-                    "doc_title": group["doc_title"],
-                    "section_title": group["section_title"],
-                    "page": group["page"],
-                    "element_type": group.get("element_type", "text"),
-                    "text": merged,
-                }
-            )
+            entry: dict = {
+                "index": index,
+                "source": group["source"],
+                "doc_title": group["doc_title"],
+                "section_title": group["section_title"],
+                "page": group["page"],
+                "element_type": group.get("element_type", "text"),
+                "text": merged,
+            }
+            if group.get("doc_hash"):
+                entry["doc_hash"] = group["doc_hash"]
+            if group.get("bboxes"):
+                entry["bboxes"] = group["bboxes"][:12]
+            if group.get("ref_indexes"):
+                entry["ref_indexes"] = group["ref_indexes"]
+            details.append(entry)
         return details
 
     def _ensure_reference_tail(self, response: str, reference_results) -> str:
         return self._ensure_reference_tail_with_sources(response, reference_results)[0]
 
     def _ensure_reference_tail_with_sources(
-        self, response: str, reference_results
+        self, response: str, reference_results, reference_meta: dict[int, dict] | None = None
     ) -> tuple[str, list[dict]]:
         text = re.sub(
             r"\n{2,}(回答引用内容|参考来源)\s*[：:][\s\S]*$",
@@ -397,7 +419,9 @@ class RagGenerationService:
             (response or "").strip(),
             flags=re.IGNORECASE,
         )
-        tail, sources = self._render_reference_tail(text, reference_results)
+        tail, sources = self._render_reference_tail(
+            text, reference_results, reference_meta=reference_meta
+        )
         return (text + tail).strip(), sources
 
     @staticmethod
@@ -606,8 +630,12 @@ class RagGenerationService:
             response += chunk
             yield chunk
 
+        raw_ref_meta = getattr(
+            getattr(self.rag, "_retrieval_service", None), "last_reference_meta_by_index", None
+        )
+        reference_meta = dict(raw_ref_meta) if isinstance(raw_ref_meta, dict) else None
         final_response, reference_sources = self._ensure_reference_tail_with_sources(
-            response, reference_results
+            response, reference_results, reference_meta=reference_meta
         )
         suffix = final_response[len(response) :]
         if suffix:

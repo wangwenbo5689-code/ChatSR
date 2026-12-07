@@ -146,7 +146,7 @@ STRATEGY_REGISTRY: dict[str, RetrievalStrategy] = {
             "table",
         ),
         weak_keywords=("性能", "评估", "对比实验", "result"),
-        min_selection_score=1,
+        min_selection_score=3,
         selection_priority=20,
         required_slots=("dataset", "metric", "result", "source_quote"),
         min_sufficiency=0.6,
@@ -331,6 +331,30 @@ def _score_strategy(
     return strong_hits * 3 + weak_hits, strong_hits
 
 
+_EXPLICIT_MULTI_PAPER_RE = re.compile(
+    r"(两篇|三篇|多篇|几篇|各篇|这些论文|不同论文|跨论文|跨文献|多文献|论文之间|文献之间|"
+    r"\bcompare\s+papers\b|\bacross\s+papers\b|\bbetween\s+papers\b|\bmultiple\s+papers\b|\bthese\s+papers\b)",
+    re.IGNORECASE,
+)
+
+# 指向“某篇具体综述论文的正文内容/分类体系”的问题，应走语义检索而不是跨库盲枚举摘要。
+_SPECIFIC_SURVEY_PAPER_RE = re.compile(
+    r"((这篇|该|此|那篇|某)\s*(综述|survey)|"
+    r"[a-z0-9\u4e00-\u9fff-]{2,}\s*(综述|survey)\s*(把|将|中|里|提出|划分|分为|总结了|指出|定义|给出|讨论)|"
+    r"(综述|survey)\s*(论文|paper|文章)\s*(把|将|中|里|提出|划分|分为|总结|指出|定义)|"
+    r"(划分成|划分为|分为哪|哪几个|哪三个|哪两个|哪几种|哪几类))",
+    re.IGNORECASE,
+)
+
+
+def _has_explicit_multi_paper_cue(query: str) -> bool:
+    return bool(_EXPLICIT_MULTI_PAPER_RE.search(str(query or "")))
+
+
+def _is_specific_survey_paper_query(query: str) -> bool:
+    return bool(_SPECIFIC_SURVEY_PAPER_RE.search(str(query or "")))
+
+
 def score_strategies(
     query: str,
     *,
@@ -339,12 +363,15 @@ def score_strategies(
 ) -> dict[str, int]:
     """返回所有可用策略的加权得分，便于日志与路由评测。"""
     text = _normalize_query(query)
+    specific_survey_target = _is_specific_survey_paper_query(text)
     scores: dict[str, int] = {}
     for strategy_id in _SPECIALIZED_STRATEGY_IDS:
         strategy = STRATEGY_REGISTRY[strategy_id]
         if strategy.requires_multi_document and not multi_document:
             continue
         if strategy.requires_history and not has_history:
+            continue
+        if strategy_id == "survey_lineage" and specific_survey_target:
             continue
         score, _strong_hits = _score_strategy(strategy, text)
         if score >= strategy.min_selection_score:
@@ -358,12 +385,19 @@ def get_strategy(strategy_id: str | None) -> RetrievalStrategy:
     return STRATEGY_REGISTRY.get(normalized, STRATEGY_REGISTRY["fact_lookup"])
 
 
-def _is_multi_document(selected_count: int, allowed_doc_count: int | None) -> bool:
+def _is_multi_document(
+    selected_count: int,
+    allowed_doc_count: int | None,
+    query: str = "",
+) -> bool:
+    """仅当显式选中 >=2 篇论文，或全库模式下问题明确提及多篇/跨论文对比时才启用跨文献对比。"""
     if selected_count > 1:
         return True
-    if allowed_doc_count is None:
-        return True
-    return allowed_doc_count > 1
+    if selected_count == 1:
+        return False
+    if allowed_doc_count is not None and allowed_doc_count <= 1:
+        return False
+    return _has_explicit_multi_paper_cue(query)
 
 
 def _pick_best_strategy(scores: dict[str, int]) -> RetrievalStrategy | None:
@@ -401,7 +435,7 @@ def select_strategy_with_scores(
     if resolved_intent == "document_overview":
         return STRATEGY_REGISTRY["document_overview"], {"document_overview": 50}
 
-    multi_doc = _is_multi_document(selected_count, allowed_doc_count)
+    multi_doc = _is_multi_document(selected_count, allowed_doc_count, query)
     scores = score_strategies(
         query, multi_document=multi_doc, has_history=has_history
     )

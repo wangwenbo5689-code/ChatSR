@@ -9,8 +9,9 @@ class RagIndexService:
     def _normalized_directory(path: str) -> str:
         return os.path.normcase(os.path.abspath(str(path or "")))
 
-    def sync_runtime_indexes(self):
-        self.rag.hierarchical_retriever.refresh_indexes()
+    def sync_runtime_indexes(self, *, refresh_sparse: bool = True):
+        if refresh_sparse:
+            self.rag.hierarchical_retriever.refresh_indexes()
         self.rag.chunk_metadata = self.rag.hierarchical_retriever.build_element_metadata_index()
 
     def is_doc_indexed(self, doc_hash: str) -> bool:

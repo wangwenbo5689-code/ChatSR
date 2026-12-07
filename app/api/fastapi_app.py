@@ -2,6 +2,7 @@
 # 上下文管理：asynccontextmanager 用于处理 FastAPI 的 lifespan 事件
 # 应用启动时加载模型，关闭时执行清理（yield 之后的代码）
 # ============================================================
+import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -43,6 +44,11 @@ from app.core.rag_defaults import (
     EMBEDDING_MODEL_NAME,
 )
 from app.core.rag_runtime import RagBootstrap
+
+# Windows 注册表常缺少 .mjs 或将 .js/.css 映射错误，提前显式修正确保 pdf.js worker 等 ES 模块正常加载
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
 
 
 def create_app(config=None):
@@ -102,9 +108,45 @@ def create_app(config=None):
             if not api_base_url.startswith(("http://", "https://")):
                 errors.append(f"Invalid LLM API base URL: {api_base_url}")
 
-        embedding_model_dir = EMBEDDING_MODEL_NAME
-        if not os.path.isdir(embedding_model_dir):
-            errors.append(f"Embedding 模型目录不存在: {embedding_model_dir}")
+        embedding_provider = (
+            str(model_kwargs.get("embedding_provider") or "local").strip().lower()
+        )
+        if embedding_provider in {
+            "api",
+            "openai",
+            "openai_compatible",
+            "siliconflow",
+            "bailian",
+            "jina",
+        }:
+            from app.core.chroma_similarity import (
+                _same_embedding_model_family,
+                resolve_embedding_api_key,
+            )
+
+            emb_base = str(model_kwargs.get("embedding_api_base_url") or "").strip()
+            emb_key = resolve_embedding_api_key(model_kwargs.get("embedding_api_key"))
+            emb_model = str(model_kwargs.get("embedding_model_name_or_path") or "BAAI/bge-m3")
+            fallback_dir = str(model_kwargs.get("embedding_local_fallback_path") or "").strip()
+            has_same_local_fallback = bool(
+                fallback_dir
+                and os.path.isdir(fallback_dir)
+                and _same_embedding_model_family(emb_model, fallback_dir)
+            )
+            if not emb_base.startswith(("http://", "https://")):
+                errors.append(f"Invalid Embedding API base URL: {emb_base}")
+            if not emb_key and not has_same_local_fallback:
+                errors.append(
+                    "Embedding API key is not configured (set embedding_api_key or "
+                    "SILICONFLOW_API_KEY / CHATSR_EMBEDDING_API_KEY / DASHSCOPE_API_KEY / JINA_API_KEY, "
+                    "or prefetch local models/bge-m3 via scripts/prefetch_models.py)"
+                )
+        else:
+            embedding_model_dir = str(
+                model_kwargs.get("embedding_model_name_or_path") or EMBEDDING_MODEL_NAME
+            )
+            if not os.path.isdir(embedding_model_dir):
+                errors.append(f"Embedding 模型目录不存在: {embedding_model_dir}")
 
         chroma_dir = rt_config.model_init_kwargs.get(
             "chroma_persist_directory", "./corpus_embs/chroma"
@@ -147,8 +189,10 @@ def create_app(config=None):
             context.model = RagBootstrap.create_runtime(runtime_config.model_init_kwargs)
         logger.info(f"model loaded: {context.model}")
 
-        # 引导本地语料：检查磁盘 embedding 状态，必要时加载
-        context.embedding_service.bootstrap_local_corpus(context.model, context.rag_lock)
+        # 引导本地语料：已有持久化索引时秒级加载；首次建库放后台线程，不阻塞端口开放
+        context.embedding_service.bootstrap_local_corpus(
+            context.model, context.rag_lock, background=True
+        )
         yield
 
         logger.info("应用关闭中，执行清理...")

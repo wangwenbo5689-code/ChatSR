@@ -4,15 +4,10 @@ from typing import Any
 NOISE_SECTION_KEYWORDS = {
     "references",
     "bibliography",
-    "reference",
     "acknowledgments",
     "acknowledgements",
     "acknowledgment",
     "acknowledgement",
-    "appendix",
-    "appendices",
-    "biography",
-    "biographies",
     "author contributions",
     "authors contributions",
     "author contribution",
@@ -21,14 +16,11 @@ NOISE_SECTION_KEYWORDS = {
     "conflicts of interest",
     "competing interests",
     "declaration of interests",
-    "funding",
     "financial support",
     "ethics statement",
     "ethics approval",
-    "consent",
     "data availability",
     "code availability",
-    "correspondence",
     "supplementary material",
     "supplementary information",
     "supplemental material",
@@ -42,8 +34,17 @@ NOISE_SECTION_KEYWORDS = {
     "数据可用性",
     "代码可用性",
     "补充材料",
-    "附录",
-    "摘要",
+}
+
+# 容易出现在正文专业标题里的词（如 Feature Correspondence / Reference Implementation），
+# 只在整节标题完全匹配时视为噪声，不做子串误杀。
+EXACT_NOISE_SECTION_TITLES = {
+    "reference",
+    "correspondence",
+    "funding",
+    "consent",
+    "biography",
+    "biographies",
 }
 
 METHOD_SECTION_KEYWORDS = {
@@ -158,14 +159,17 @@ def is_noise_section_title(title: Any) -> bool:
     normalized = normalize_section_title(title)
     if not normalized:
         return False
+    if normalized in EXACT_NOISE_SECTION_TITLES:
+        return True
     for keyword in NOISE_SECTION_KEYWORDS:
         keyword = keyword.lower()
+        is_non_ascii_keyword = any(ord(char) > 127 for char in keyword)
         if (
             keyword == normalized
             or normalized.startswith(f"{keyword} ")
+            or normalized.startswith(f"{keyword}:")
             or normalized.endswith(f" {keyword}")
-            or f" {keyword} " in normalized
-            or keyword in normalized
+            or (is_non_ascii_keyword and normalized.startswith(keyword))
         ):
             return True
     return False

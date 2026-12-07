@@ -40,6 +40,31 @@ class RagDocumentService:
         logger.info(f"HybridChunker chunks extracted: {len(chunk_items)}")
         return chunk_items
 
+    def _resolve_chunker_tokenizer_dir(self) -> tuple[str, str]:
+        """优先选用本地 BGE-M3 分词器（8192 上限、中英精准分词），缺失时回退默认分词器。"""
+        candidates: list[Path] = []
+        for attr in ("embedding_local_fallback_path", "embedding_model_name"):
+            raw = getattr(self.rag, attr, None)
+            if isinstance(raw, (str, Path)) and str(raw).strip():
+                candidates.append(Path(str(raw)))
+        project_root = Path(__file__).resolve().parents[2]
+        candidates.append(project_root / "models" / "bge-m3")
+        for cand in candidates:
+            if cand.is_dir() and (
+                (cand / "tokenizer.json").is_file()
+                or (cand / "sentencepiece.bpe.model").is_file()
+                or (cand / "tokenizer_config.json").is_file()
+            ):
+                return str(cand), str(cand)
+        return (
+            ACADEMIC_TOKENIZER_MODEL_NAME,
+            os.path.join(
+                self.rag.save_corpus_emb_dir,
+                "models",
+                ACADEMIC_TOKENIZER_LOCAL_DIRNAME,
+            ),
+        )
+
     def ensure_docling_academic_chunker(self) -> None:
         if self.rag.docling_academic_chunker is not None or not self.rag.docling_extractor:
             return
@@ -55,16 +80,13 @@ class RagDocumentService:
                 ),
                 0,
             )
+            tokenizer_model, tokenizer_local_dir = self._resolve_chunker_tokenizer_dir()
             self.rag.docling_academic_chunker = create_docling_academic_chunker(
                 {
                     "max_tokens": max_tokens,
                     "overlap_tokens": overlap_tokens,
-                    "tokenizer_model": ACADEMIC_TOKENIZER_MODEL_NAME,
-                    "tokenizer_local_dir": os.path.join(
-                        self.rag.save_corpus_emb_dir,
-                        "models",
-                        ACADEMIC_TOKENIZER_LOCAL_DIRNAME,
-                    ),
+                    "tokenizer_model": tokenizer_model,
+                    "tokenizer_local_dir": tokenizer_local_dir,
                 }
             )
             if self.rag.docling_academic_chunker:

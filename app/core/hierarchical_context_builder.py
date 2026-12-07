@@ -53,9 +53,12 @@ class ContextBuilder:
         context_parts: list[str] = []
         citations: list[dict[str, Any]] = []
         current_length = 0
+        seen_neighbor_keys: set[str] = set()
         for fused in fused_results:
             result = fused.result
-            context_block = self._build_context_block(result, include_citations, query)
+            context_block = self._build_context_block(
+                result, include_citations, query, seen_neighbor_keys=seen_neighbor_keys
+            )
             block_text = strip_formula_placeholders(context_block["text"])
             block_length = len(block_text)
             available_length = self.max_context_length - current_length
@@ -105,7 +108,12 @@ class ContextBuilder:
         return text[: max_length - len(suffix)].rstrip() + suffix
 
     def _build_context_block(
-        self, result: RetrievalResult, include_citations: bool, query: str
+        self,
+        result: RetrievalResult,
+        include_citations: bool,
+        query: str,
+        *,
+        seen_neighbor_keys: set[str] | None = None,
     ) -> dict[str, Any]:
         """构建上下文块
 
@@ -120,7 +128,9 @@ class ContextBuilder:
             return self._build_paper_block(result, include_citations)
         if result.level == "section":
             return self._build_section_block(result, include_citations)
-        return self._build_element_block(result, include_citations, query)
+        return self._build_element_block(
+            result, include_citations, query, seen_neighbor_keys=seen_neighbor_keys
+        )
 
     def _build_paper_block(
         self, result: RetrievalResult, include_citations: bool
@@ -189,6 +199,7 @@ class ContextBuilder:
                 "type": "section",
                 "section_id": result.id,
                 "paper_id": meta.get("paper_id", "未知"),
+                "doc_hash": meta.get("doc_hash") or "",
                 "paper_title": meta.get("title") or meta.get("paper_title") or "未知文献",
                 "section_title": meta.get("section_title", "未知"),
                 "page": meta.get("start_page", 0),
@@ -201,7 +212,12 @@ class ContextBuilder:
         return {"text": block_text, "citation": citation}
 
     def _build_element_block(
-        self, result: RetrievalResult, include_citations: bool, query: str
+        self,
+        result: RetrievalResult,
+        include_citations: bool,
+        query: str,
+        *,
+        seen_neighbor_keys: set[str] | None = None,
     ) -> dict[str, Any]:
         """构建元素块
 
@@ -214,16 +230,21 @@ class ContextBuilder:
         """
         meta = result.metadata
         content = meta.get("text_content") or result.content
+        if seen_neighbor_keys is not None and content:
+            seen_neighbor_keys.add(str(content).strip()[:160])
         element_type = meta.get("element_type", "text")
         paper_title = meta.get("title") or meta.get("paper_title") or meta.get("paper_id", "未知")
         element_type_cn = {
             "text": "文本段落",
+            "abstract": "摘要",
             "figure": "图片",
             "table": "表格",
             "equation": "公式",
             "citation": "引用",
         }.get(element_type, "内容")
-        extended = self._get_extended_context(result, query)
+        extended = self._get_extended_context(
+            result, query, seen_neighbor_keys=seen_neighbor_keys
+        )
         block_text = f"""
 【{element_type_cn}信息】
 来源论文: {paper_title}
@@ -242,6 +263,7 @@ class ContextBuilder:
                 "type": "element",
                 "element_id": result.id,
                 "paper_id": meta.get("paper_id", "未知"),
+                "doc_hash": meta.get("doc_hash") or "",
                 "paper_title": meta.get("title") or meta.get("paper_title") or "未知文献",
                 "section_id": meta.get("section_id", ""),
                 "section_title": meta.get("section_title", "未知"),
@@ -254,9 +276,17 @@ class ContextBuilder:
         )
         if citation and meta.get("images"):
             citation["images"] = meta.get("images")
+        if citation and meta.get("bboxes"):
+            citation["bboxes"] = meta.get("bboxes")
         return {"text": block_text, "citation": citation}
 
-    def _get_extended_context(self, result: RetrievalResult, query: str) -> str:
+    def _get_extended_context(
+        self,
+        result: RetrievalResult,
+        query: str,
+        *,
+        seen_neighbor_keys: set[str] | None = None,
+    ) -> str:
         """获取扩展上下文
 
         Args:
@@ -351,8 +381,13 @@ class ContextBuilder:
                         meta = metadatas_flat[index] if index < len(metadatas_flat) else {}
                         original_text = str((meta or {}).get("text_content") or doc or "").strip()
                         if original_text and original_text != current_text:
+                            dedup_key = original_text[:160]
+                            if seen_neighbor_keys is not None and dedup_key in seen_neighbor_keys:
+                                continue
+                            if seen_neighbor_keys is not None:
+                                seen_neighbor_keys.add(dedup_key)
                             context_parts.append(original_text[:context_limit])
-                return "\n...\n".join(context_parts[:max_context_parts])
+                return "\n...\n".join(context_parts[:max_context_parts]) if context_parts else "无"
         except Exception as exc:
             logger.warning(f"获取扩展上下文失败: {exc}")
         return "无"

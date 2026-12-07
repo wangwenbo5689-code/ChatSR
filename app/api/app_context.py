@@ -48,7 +48,7 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
     )
     kb_service = KbService(
         corpus_service=corpus_service,
-        registry_path=config.data_dir / "kb" / "library.json",
+        registry_path=config.data_dir / "kb" / "library.db",
     )
     chat_attachment_service = ChatAttachmentService(
         config.data_dir / "chat_uploads",

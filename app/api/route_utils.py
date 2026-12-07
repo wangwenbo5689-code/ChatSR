@@ -140,3 +140,10 @@ class ChatStreamForm(BaseModel):
     kb_retrieval_enabled: bool = Field(
         True, description="是否开启知识库检索；关闭时只用模型与会话记忆回答"
     )
+    deep_mode: bool = Field(
+        False, description="是否开启深度推导模式（单篇自主多步翻阅章节与公式表格）"
+    )
+    compare_mode: bool = Field(
+        False, description="是否强制触发多文献六维对比 Agent（选中 2-5 篇文献时生效）"
+    )
+    comparison_aspects_json: str = Field("[]", description="可选：指定对比维度 JSON 数组")

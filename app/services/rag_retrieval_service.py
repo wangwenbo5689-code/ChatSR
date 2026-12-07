@@ -1,9 +1,11 @@
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from loguru import logger
 
+from app.core.cross_ref_hydrator import hydrate_cross_references
 from app.core.hierarchical_types import FusedResult
 from app.core.rag_common import add_source_numbers
 from app.core.rag_defaults import (
@@ -51,6 +53,7 @@ class RagRetrievalService(RagQueryExpansionMixin):
         self.strategy = getattr(rag, "retrieval_strategy", {}) or {}
         self._orchestrator = None
         self.last_evidence_report: dict[str, Any] = {}
+        self.last_reference_meta_by_index: dict[int, dict[str, Any]] = {}
 
     def _get_strategy_number(self, key: str, default: float) -> float:
         value = self.strategy.get(key, default)
@@ -138,10 +141,19 @@ class RagRetrievalService(RagQueryExpansionMixin):
             scope_doc_hashes=scope_doc_hashes,
         )
         if reference_data:
+            hydrated = hydrate_cross_references(
+                reference_data,
+                getattr(self.rag, "hierarchical_retriever", None),
+                max_extra=3,
+            )
+            if hydrated:
+                reference_data = [*reference_data, *hydrated]
             formatted_references = add_source_numbers(reference_data)
+            self.last_reference_meta_by_index = self._build_reference_meta_map(reference_data)
             reserved_chars = len(self.rag.prompt_template) + len(memory_block or "")
             context_str = "\n".join(formatted_references)[: max(context_len - reserved_chars, 0)]
         else:
+            self.last_reference_meta_by_index = {}
             context_str = ""
             formatted_references = []
         images = self._collect_reference_images(reference_data)
@@ -154,6 +166,39 @@ class RagRetrievalService(RagQueryExpansionMixin):
             formatted_references,
             images,
         )
+
+    @staticmethod
+    def _build_reference_meta_map(
+        reference_data: list[dict[str, Any]] | None,
+    ) -> dict[int, dict[str, Any]]:
+        """记录每条编号引用对应的 doc_hash 与页内 bbox 坐标，供前端直达 PDF 原文页。"""
+        meta_map: dict[int, dict[str, Any]] = {}
+        for idx, item in enumerate(reference_data or [], start=1):
+            meta = item.get("metadata") or {}
+            doc_hash = str(meta.get("doc_hash") or "").strip().lower()
+            if not doc_hash:
+                paper_id = str(meta.get("paper_id") or "").strip().lower()
+                if paper_id.endswith("_paper"):
+                    doc_hash = paper_id[:-6]
+            raw_bboxes = meta.get("bboxes")
+            bboxes: list[dict[str, Any]] = []
+            if isinstance(raw_bboxes, str):
+                try:
+                    parsed = json.loads(raw_bboxes)
+                    if isinstance(parsed, list):
+                        bboxes = [b for b in parsed if isinstance(b, dict)]
+                except json.JSONDecodeError:
+                    bboxes = []
+            elif isinstance(raw_bboxes, list):
+                bboxes = [b for b in raw_bboxes if isinstance(b, dict)]
+            entry: dict[str, Any] = {}
+            if doc_hash:
+                entry["doc_hash"] = doc_hash
+            if bboxes:
+                entry["bboxes"] = bboxes
+            if entry:
+                meta_map[idx] = entry
+        return meta_map
 
     @staticmethod
     def _collect_reference_images(
@@ -492,11 +537,10 @@ class RagRetrievalService(RagQueryExpansionMixin):
         predicate,
         topn: int | None = None,
     ) -> list[dict]:
-        """带章节/元素过滤的融合检索，供方法、实验、空白策略复用。"""
-        per_query_lists: list[list[FusedResult]] = []
-        for query in expanded_queries:
+        """带章节/元素过滤的融合检索，供方法、实验、空白策略复用（多子查询并发召回）。"""
+        def _run_one(eq: str) -> list[FusedResult]:
             candidates = self._safe_retrieve_filtered(
-                query,
+                eq,
                 allowed_doc_hashes,
                 intent,
                 method=retriever_method,
@@ -506,7 +550,10 @@ class RagRetrievalService(RagQueryExpansionMixin):
             )
             if candidates:
                 candidates.sort(key=lambda item: float(item.fused_score), reverse=True)
-                per_query_lists.append(candidates)
+                return candidates
+            return []
+
+        per_query_lists = self._map_queries_parallel(expanded_queries, _run_one)
         if not per_query_lists:
             return []
 
@@ -577,6 +624,20 @@ class RagRetrievalService(RagQueryExpansionMixin):
             return f"{last_user_query}；追问：{current}"
         return current
 
+    @staticmethod
+    def _map_queries_parallel(queries: list[str], worker) -> list[list[FusedResult]]:
+        """并发执行多条子查询召回，保持原始顺序并过滤空结果。"""
+        items = list(queries or [])
+        if not items:
+            return []
+        if len(items) == 1:
+            single = worker(items[0])
+            return [single] if single else []
+        max_workers = min(len(items), 4)
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            results = list(pool.map(worker, items))
+        return [candidates for candidates in results if candidates]
+
     def _run_per_document_fact(
         self,
         expanded_queries: list[str],
@@ -584,19 +645,31 @@ class RagRetrievalService(RagQueryExpansionMixin):
         *,
         max_documents: int = 5,
     ) -> list[dict]:
-        """跨文献对比：按维度拆解，每篇文献 × 每个维度分别取证。"""
+        """跨文献对比：按维度拆解，每篇文献 × 每个维度并发取证并保持确定性顺序。"""
         hashes = self._resolve_strategy_doc_hashes(allowed_doc_hashes, max_documents=max_documents)
         if not hashes:
             return self.run_fact_qa_pipeline(expanded_queries, allowed_doc_hashes)
 
-        merged: list[Any] = []
         base_query = expanded_queries[0] if expanded_queries else ""
-        for doc_hash in hashes:
-            for aspect, hints in self.COMPARISON_ASPECTS.items():
-                aspect_query = f"{base_query} {' '.join(hints)}".strip()
-                references = self.run_fact_qa_pipeline([aspect_query], {doc_hash})
-                for reference in references:
-                    merged.append(self._annotate_comparison_reference(reference, aspect, doc_hash))
+        tasks: list[tuple[str, str, str]] = [
+            (doc_hash, aspect, f"{base_query} {' '.join(hints)}".strip())
+            for doc_hash in hashes
+            for aspect, hints in self.COMPARISON_ASPECTS.items()
+        ]
+
+        def _fetch(task: tuple[str, str, str]) -> list[dict]:
+            doc_hash, aspect, aspect_query = task
+            refs = self.run_fact_qa_pipeline([aspect_query], {doc_hash})
+            return [self._annotate_comparison_reference(ref, aspect, doc_hash) for ref in refs]
+
+        merged: list[Any] = []
+        if len(tasks) <= 1:
+            for task in tasks:
+                merged.extend(_fetch(task))
+        else:
+            with ThreadPoolExecutor(max_workers=min(len(tasks), 4)) as pool:
+                for batch in pool.map(_fetch, tasks):
+                    merged.extend(batch)
         return self._dedupe_references(merged)
 
     @staticmethod
@@ -749,6 +822,24 @@ class RagRetrievalService(RagQueryExpansionMixin):
         selected_count = self._count_selected_doc_paths(selected_doc_paths)
         allowed_doc_hashes = self._resolve_allowed_doc_hashes(selected_doc_paths)
         allowed_doc_hashes = self._merge_scope_filter(allowed_doc_hashes, scope_doc_hashes)
+        planned_sub_queries = list(sub_queries or []) if sub_queries else None
+        if intent is None and not planned_sub_queries:
+            expander = getattr(self.rag, "query_expander", None)
+            plan_fn = getattr(expander, "plan_query", None)
+            if callable(plan_fn):
+                try:
+                    plan = plan_fn(
+                        query,
+                        enabled=bool(getattr(self.rag, "query_expansion", True)),
+                        history=history,
+                        history_summary=history_summary,
+                    )
+                    if isinstance(plan, dict) and plan.get("intent") in self.VALID_INTENTS:
+                        intent = plan["intent"]
+                        if plan.get("queries"):
+                            planned_sub_queries = list(plan["queries"])
+                except Exception as exc:
+                    logger.warning(f"单次查询规划失败，回退常规意图分类: {exc}")
         classified_intent = self._resolve_intent_once(query, intent=intent)
 
         # 标签/年份/收藏筛选后没有任何已索引文献命中：直接判为空证据，交给生成侧拒答。
@@ -769,7 +860,7 @@ class RagRetrievalService(RagQueryExpansionMixin):
             allowed_doc_hashes=allowed_doc_hashes,
             history=history,
             history_summary=history_summary,
-            sub_queries=sub_queries,
+            sub_queries=planned_sub_queries,
             trace_ctx=trace_ctx,
         )
         if references is not None:
@@ -782,7 +873,7 @@ class RagRetrievalService(RagQueryExpansionMixin):
             allowed_doc_hashes=allowed_doc_hashes,
             history=history,
             history_summary=history_summary,
-            sub_queries=sub_queries,
+            sub_queries=planned_sub_queries,
             trace_ctx=trace_ctx,
         )
 
@@ -834,12 +925,15 @@ class RagRetrievalService(RagQueryExpansionMixin):
         default_keep, min_k, max_k = {"fact_qa": (0.6, 2, 6), "general_overview": (0.65, 2, 6)}[
             intent_label
         ]
-        per_query_lists: list[list[FusedResult]] = []
-        for eq in expanded_queries:
+
+        def _run_one(eq: str) -> list[FusedResult]:
             candidates = self._safe_retrieve(eq, allowed_doc_hashes, intent, method=retriever)
             if candidates:
                 candidates.sort(key=lambda item: float(item.fused_score), reverse=True)
-                per_query_lists.append(candidates)
+                return candidates
+            return []
+
+        per_query_lists = self._map_queries_parallel(list(expanded_queries or []), _run_one)
 
         if not per_query_lists:
             return []

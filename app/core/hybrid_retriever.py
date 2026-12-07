@@ -3,14 +3,21 @@
 从 hierarchical_retriever.py 拆出，公共导入路径仍可从原模块取得（原模块做了转发）。"""
 
 
+import json
 import math
 import re
+import time
 from collections import defaultdict
+from pathlib import Path
 from typing import Any
 
 from loguru import logger
 
-from app.core.chroma_similarity import LangChainEmbeddings, ProjectEmbeddingFunction
+from app.core.chroma_similarity import (
+    LangChainEmbeddings,
+    ProjectEmbeddingFunction,
+    create_embedding_function,
+)
 from app.core.collection_retriever import ElementRetriever, PaperRetriever
 from app.core.hierarchical_context_builder import ContextBuilder
 from app.core.hierarchical_ranking import ResultFuser, ResultReranker
@@ -54,6 +61,8 @@ class HybridRetriever:
         device: str = "cpu",
         rerank_model_name_or_path: str = DEFAULT_RERANK_MODEL_NAME,
         config: dict[str, Any] | None = None,
+        embedding_config: dict[str, Any] | None = None,
+        rerank_config: dict[str, Any] | None = None,
     ):
         import chromadb
         from chromadb.config import Settings
@@ -61,14 +70,35 @@ class HybridRetriever:
         self.persist_directory = persist_directory
         self.embedding_model_name_or_path = embedding_model_name_or_path
         self.device = device
+        self.embedding_config = dict(embedding_config or {})
+        self.rerank_config = dict(rerank_config or {})
         self.client = chromadb.PersistentClient(
             path=persist_directory,
             settings=Settings(anonymized_telemetry=False),
         )
-        self.embedding_fn = ProjectEmbeddingFunction(
-            model_name_or_path=embedding_model_name_or_path,
-            device=device,
-        )
+        emb_provider = str(self.embedding_config.get("provider") or "local").strip().lower()
+        if emb_provider == "local":
+            # 保留直接构造 ProjectEmbeddingFunction，确保测试中对模块级符号的 patch 兼容。
+            self.embedding_fn = ProjectEmbeddingFunction(
+                model_name_or_path=embedding_model_name_or_path,
+                device=device,
+                max_length=self.embedding_config.get("max_length"),
+                batch_size=int(self.embedding_config.get("batch_size") or 16),
+                use_fp16=bool(self.embedding_config.get("use_fp16", True)),
+            )
+        else:
+            self.embedding_fn = create_embedding_function(
+                provider=emb_provider,
+                model_name_or_path=embedding_model_name_or_path,
+                device=device,
+                api_base_url=self.embedding_config.get("api_base_url"),
+                api_key=self.embedding_config.get("api_key"),
+                api_timeout=int(self.embedding_config.get("api_timeout") or 60),
+                batch_size=int(self.embedding_config.get("batch_size") or 16),
+                use_fp16=bool(self.embedding_config.get("use_fp16", True)),
+                max_length=self.embedding_config.get("max_length"),
+                fallback_local_path=self.embedding_config.get("fallback_local_path"),
+            )
         self.langchain_embeddings = LangChainEmbeddings(self.embedding_fn)
 
         def get_or_create(name: str):
@@ -88,14 +118,125 @@ class HybridRetriever:
         self.paper_retriever = None
         self.element_retriever = None
         self.result_fuser = ResultFuser(self.config)
+        rerank_provider = str(self.rerank_config.get("provider") or "local").strip().lower()
+        enable_rerank = self.config.get("enable_rerank", True) and rerank_provider not in {
+            "none",
+            "off",
+            "disabled",
+        }
         self.reranker = (
             ResultReranker(
-                model_name_or_path=rerank_model_name_or_path, device=device, config=self.config
+                model_name_or_path=rerank_model_name_or_path,
+                device=device,
+                config=self.config,
+                provider=rerank_provider,
+                api_base_url=self.rerank_config.get("api_base_url"),
+                api_key=self.rerank_config.get("api_key"),
+                api_model=self.rerank_config.get("api_model"),
+                api_timeout=int(self.rerank_config.get("api_timeout") or 30),
+                batch_size=int(self.rerank_config.get("batch_size") or 8),
+                use_fp16=bool(self.rerank_config.get("use_fp16", True)),
+                fallback_local=bool(self.rerank_config.get("fallback_local", True)),
             )
-            if self.config.get("enable_rerank", True)
+            if enable_rerank
             else None
         )
+        self.embedding_mismatch: dict[str, Any] | None = None
+        self._last_embedding_dim: int | None = None
+        self._check_index_fingerprint()
         self.refresh_indexes()
+
+    def _fingerprint_path(self) -> Path:
+        return Path(self.persist_directory) / "embedding_meta.json"
+
+    def _current_embedding_meta(self, dimension: int | None = None) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "provider": getattr(self.embedding_fn, "provider", "local"),
+            "model": getattr(
+                self.embedding_fn, "model_identifier", str(self.embedding_model_name_or_path)
+            ),
+            "updated_at": int(time.time() * 1000),
+        }
+        if dimension is not None and dimension > 0:
+            payload["dimension"] = int(dimension)
+        return payload
+
+    def _load_index_fingerprint(self) -> dict[str, Any] | None:
+        path = self._fingerprint_path()
+        if not path.is_file():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else None
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def _save_index_fingerprint(self, dimension: int | None = None) -> None:
+        path = self._fingerprint_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(self._current_embedding_meta(dimension), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            logger.warning(f"保存索引 Embedding 指纹失败: {exc}")
+
+    def _check_index_fingerprint(self) -> dict[str, Any] | None:
+        """校验现有 Chroma 索引与当前 Embedding 模型是否匹配，防止静默混用不同向量空间。"""
+        stored = self._load_index_fingerprint()
+        if not stored:
+            self.embedding_mismatch = None
+            return None
+        try:
+            has_docs = self.paper_collection.count() > 0 or self.element_collection.count() > 0
+        except Exception:
+            has_docs = False
+        if not has_docs:
+            self.embedding_mismatch = None
+            return None
+        current = self._current_embedding_meta()
+        stored_model = str(stored.get("model") or "").strip().lower()
+        current_model = str(current.get("model") or "").strip().lower()
+        if stored_model and current_model and stored_model != current_model:
+            self.embedding_mismatch = {
+                "stored_provider": stored.get("provider"),
+                "stored_model": stored.get("model"),
+                "stored_dimension": stored.get("dimension"),
+                "current_provider": current.get("provider"),
+                "current_model": current.get("model"),
+            }
+            logger.warning(
+                f"索引 Embedding 模型不一致：磁盘索引由 {stored.get('model')} 构建，"
+                f"当前运行模型为 {current.get('model')}。请切换回原模型，或更换 "
+                "chroma_persist_directory / 在文献库执行重建索引。"
+            )
+            return self.embedding_mismatch
+        self.embedding_mismatch = None
+        return None
+
+    def get_embedding_status(self) -> dict[str, Any]:
+        stored = self._load_index_fingerprint()
+        return {
+            "provider": getattr(self.embedding_fn, "provider", "local"),
+            "model": getattr(
+                self.embedding_fn, "model_identifier", str(self.embedding_model_name_or_path)
+            ),
+            "rerank_provider": getattr(self.reranker, "provider", "none")
+            if self.reranker is not None
+            else "none",
+            "rerank_model": (
+                self.reranker.api_model
+                if self.reranker is not None and self.reranker._is_api_provider()
+                else (
+                    Path(self.reranker.model_name_or_path).name
+                    if self.reranker is not None
+                    else ""
+                )
+            ),
+            "index_fingerprint": stored,
+            "mismatch": self.embedding_mismatch,
+        }
 
     def _config_value(self, key: str, default: Any = None) -> Any:
         config = getattr(self, "config", {}) or {}
@@ -120,14 +261,117 @@ class HybridRetriever:
     def upsert_collection(
         self, collection, ids: list[str], documents: list[str], metadatas: list[dict[str, Any]]
     ):
-        collection.upsert(
-            ids=ids,
-            documents=documents,
-            metadatas=metadatas,
-            embeddings=self.embedding_fn(documents),
-        )
+        embeddings = self.embedding_fn(documents)
+        try:
+            collection.upsert(
+                ids=ids,
+                documents=documents,
+                metadatas=metadatas,
+                embeddings=embeddings,
+            )
+        except Exception as exc:
+            if "dimension" in str(exc).lower():
+                stored = self._load_index_fingerprint() or {}
+                dim = len(embeddings[0]) if embeddings else "unknown"
+                raise ValueError(
+                    f"向量维度不匹配：当前 Embedding 模型 ({self._current_embedding_meta()['model']}，"
+                    f"维度 {dim}) 与已有索引 ({stored.get('model') or '旧索引'}，"
+                    f"维度 {stored.get('dimension') or '未知'}) 不一致。"
+                    "请更换新的 chroma_persist_directory 或清空旧索引后重新建库。"
+                ) from exc
+            raise
+        if embeddings and embeddings[0]:
+            self._last_embedding_dim = len(embeddings[0])
+            self._save_index_fingerprint(dimension=len(embeddings[0]))
+            self.embedding_mismatch = None
+
+    def _resolve_section_embedding_dim(self) -> int:
+        if self._last_embedding_dim and self._last_embedding_dim > 0:
+            return self._last_embedding_dim
+        stored = self._load_index_fingerprint() or {}
+        dim = stored.get("dimension")
+        if isinstance(dim, int) and dim > 0:
+            return dim
+        try:
+            if self.section_collection.count() > 0:
+                peek = self.section_collection.get(limit=1, include=["embeddings"])
+                embs = peek.get("embeddings") if isinstance(peek, dict) else None
+                if embs and len(embs) > 0 and len(embs[0]) > 0:
+                    return len(embs[0])
+        except Exception:
+            pass
+        return 1
+
+    def upsert_section_collection(
+        self, ids: list[str], documents: list[str], metadatas: list[dict[str, Any]]
+    ) -> None:
+        """章节层仅用于按 section_id 主键回表，跳过冗余的 Embedding 推理。"""
+        if not ids:
+            return
+        dim = self._resolve_section_embedding_dim()
+        unit_vec = [1.0] + [0.0] * max(dim - 1, 0)
+        embeddings = [list(unit_vec) for _ in ids]
+        try:
+            self.section_collection.upsert(
+                ids=ids,
+                documents=documents,
+                metadatas=metadatas,
+                embeddings=embeddings,
+            )
+        except Exception as exc:
+            if "dimension" in str(exc).lower():
+                try:
+                    peek = self.section_collection.get(limit=1, include=["embeddings"])
+                    embs = peek.get("embeddings") if isinstance(peek, dict) else None
+                    if embs and len(embs) > 0 and len(embs[0]) > 0:
+                        fixed_dim = len(embs[0])
+                        fixed_vec = [1.0] + [0.0] * max(fixed_dim - 1, 0)
+                        self.section_collection.upsert(
+                            ids=ids,
+                            documents=documents,
+                            metadatas=metadatas,
+                            embeddings=[list(fixed_vec) for _ in ids],
+                        )
+                        self._last_embedding_dim = fixed_dim
+                        return
+                except Exception:
+                    pass
+            self.upsert_collection(self.section_collection, ids, documents, metadatas)
+
+    def upsert_sparse_payloads(self, payloads: dict[str, dict[str, Any]]) -> bool:
+        """对已初始化的论文层/元素层 FTS5 索引做增量写入，避免全量扫库重建。"""
+        if self.paper_retriever is None or self.element_retriever is None:
+            return False
+        paper_payload = payloads.get("paper") or {}
+        if paper_payload.get("ids"):
+            self.paper_retriever.upsert_sparse_documents(
+                paper_payload["ids"],
+                paper_payload["documents"],
+                paper_payload["metadatas"],
+            )
+        element_payload = payloads.get("element") or {}
+        if element_payload.get("ids"):
+            self.element_retriever.upsert_sparse_documents(
+                element_payload["ids"],
+                element_payload["documents"],
+                element_payload["metadatas"],
+            )
+        return True
+
+    def delete_sparse_doc(self, doc_hash: str) -> bool:
+        """按 doc_hash 增量清理论文层/元素层 FTS5 索引记录。"""
+        if self.paper_retriever is None or self.element_retriever is None:
+            return False
+        self.paper_retriever.delete_sparse_by_doc_hash(doc_hash)
+        self.element_retriever.delete_sparse_by_doc_hash(doc_hash)
+        return True
 
     def refresh_indexes(self):
+        for prev_attr in ("paper_retriever", "element_retriever"):
+            prev = getattr(self, prev_attr, None)
+            prev_fts = getattr(prev, "fts_index", None)
+            if prev_fts is not None:
+                prev_fts.close()
         tokenizer = getattr(self.embedding_fn, "tokenizer", None)
         self.paper_retriever = PaperRetriever(
             self.paper_collection, self.embedding_fn, self.persist_directory, tokenizer

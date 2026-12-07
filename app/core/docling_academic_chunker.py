@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -37,10 +38,11 @@ class DoclingEnhancedMetadata:
     page: int | None = None  # 页码
     source_type: str = "text"  # 源类型
     section_hierarchy: list[str] = field(default_factory=list)  # 章节层次结构
+    bboxes: list[dict[str, Any]] = field(default_factory=list)  # PDF 页内坐标框列表
 
     def to_chunk_metadata(self) -> dict[str, Any]:
         """将元数据转换为分块元数据字典"""
-        return {
+        payload: dict[str, Any] = {
             "chunk_id": self.chunk_id,
             "level": self.level,
             "section_title": self.section_title,
@@ -49,6 +51,9 @@ class DoclingEnhancedMetadata:
             "content_length": self.token_count,
             "section_hierarchy": " > ".join(self.section_hierarchy),
         }
+        if self.bboxes:
+            payload["bboxes"] = json.dumps(self.bboxes, ensure_ascii=False)
+        return payload
 
 
 class DoclingAcademicChunker:
@@ -70,7 +75,7 @@ class DoclingAcademicChunker:
             "max_tokens": DEFAULT_CHUNK_SIZE,
             "overlap_tokens": DEFAULT_CHUNK_OVERLAP,
             "merge_peers": True,
-            "inject_parent_headings": True,
+            "inject_parent_headings": False,
             "tokenizer_model": EMBEDDING_MODEL_NAME,
             "tokenizer_local_dir": EMBEDDING_MODEL_NAME,
         }
@@ -137,8 +142,9 @@ class DoclingAcademicChunker:
             section_hierarchy = self._extract_section_hierarchy(chunk)
             # 获取章节标题
             section_title = section_hierarchy[-1] if section_hierarchy else ""
-            # 提取页码
+            # 提取页码与 PDF 坐标框（用于后续原文定位高亮）
             page = self._extract_page(chunk)
+            bboxes = self._extract_bboxes(chunk)
             # 计算令牌数
             token_count = self._count_tokens(text)
 
@@ -151,10 +157,11 @@ class DoclingAcademicChunker:
                 page=page,
                 source_type=self._detect_source_type(chunk, text),
                 section_hierarchy=section_hierarchy,
+                bboxes=bboxes,
             )
 
-            # 注入父级标题
-            if self.config.get("inject_parent_headings", True) and len(section_hierarchy) > 1:
+            # 注入父级标题（默认关闭，改由 Payload 构建阶段统一拼入 Contextual 前缀）
+            if self.config.get("inject_parent_headings", False) and len(section_hierarchy) > 1:
                 parent = " > ".join(section_hierarchy[:-1])
                 text = f"[{parent}]\n{text}"
 
@@ -244,6 +251,70 @@ class DoclingAcademicChunker:
                 if page is not None:
                     return page
         return None
+
+    @staticmethod
+    def _extract_bboxes_from_prov_entries(prov_entries: Any) -> list[dict[str, Any]]:
+        """从 Docling prov 列表抽取页内 bbox 坐标，上限 12 个框。"""
+        boxes: list[dict[str, Any]] = []
+        if not isinstance(prov_entries, (list, tuple)):
+            return boxes
+        for prov in prov_entries:
+            if isinstance(prov, dict):
+                page_no = prov.get("page_no")
+                bbox = prov.get("bbox")
+            else:
+                page_no = getattr(prov, "page_no", None)
+                bbox = getattr(prov, "bbox", None)
+            if not isinstance(page_no, int) or bbox is None:
+                continue
+            if isinstance(bbox, dict):
+                left, top, right, bottom = (
+                    bbox.get("l"),
+                    bbox.get("t"),
+                    bbox.get("r"),
+                    bbox.get("b"),
+                )
+            else:
+                left = getattr(bbox, "l", None)
+                top = getattr(bbox, "t", None)
+                right = getattr(bbox, "r", None)
+                bottom = getattr(bbox, "b", None)
+            if any(v is None for v in (left, top, right, bottom)):
+                continue
+            try:
+                boxes.append(
+                    {
+                        "page": page_no,
+                        "l": round(float(left), 2),
+                        "t": round(float(top), 2),
+                        "r": round(float(right), 2),
+                        "b": round(float(bottom), 2),
+                    }
+                )
+            except (TypeError, ValueError):
+                continue
+            if len(boxes) >= 12:
+                break
+        return boxes
+
+    def _extract_bboxes(self, chunk: Any) -> list[dict[str, Any]]:
+        md = self._chunk_meta(chunk)
+        if md is None:
+            return []
+        boxes = self._extract_bboxes_from_prov_entries(getattr(md, "prov", None))
+        if boxes:
+            return boxes
+        doc_items = getattr(md, "doc_items", None)
+        if isinstance(doc_items, (list, tuple)):
+            for item in doc_items:
+                prov_entries = (
+                    item.get("prov") if isinstance(item, dict) else getattr(item, "prov", None)
+                )
+                for box in self._extract_bboxes_from_prov_entries(prov_entries):
+                    boxes.append(box)
+                    if len(boxes) >= 12:
+                        return boxes
+        return boxes
 
     def _extract_doc_item_labels(self, chunk: Any) -> list[str]:
         """提取文档项目标签"""

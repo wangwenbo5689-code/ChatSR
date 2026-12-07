@@ -33,7 +33,7 @@ class RagIngestionService:
         if persist_files:
             index_service.merge_corpus_files(files)
         if indexed_any:
-            index_service.sync_runtime_indexes()
+            index_service.sync_runtime_indexes(refresh_sparse=False)
         index_counts = self.rag.hierarchical_retriever.get_index_counts()
         logger.debug(
             f"files: {files}, paper count: {index_counts.get('paper', 0)}, "

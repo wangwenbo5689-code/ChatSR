@@ -803,20 +803,29 @@ class RagDocumentServiceRefactorTests(unittest.TestCase):
         rag.chunk_size = 256
         rag.chunk_overlap = 32
         rag.save_corpus_emb_dir = "/tmp/cache"
+        rag.embedding_local_fallback_path = None
+        rag.embedding_model_name = None
 
         service = RagDocumentService(rag)
         service.ensure_docling_academic_chunker()
 
         create_chunker_patch.assert_called_once()
         config = create_chunker_patch.call_args.args[0]
-        self.assertEqual(config["tokenizer_model"], EMBEDDING_MODEL_NAME)
-        self.assertEqual(config["tokenizer_model"], ACADEMIC_TOKENIZER_MODEL_NAME)
-        self.assertEqual(
-            config["tokenizer_local_dir"], os.path.join("/tmp/cache", "models", "all-MiniLM-L12-v2")
+        bge_m3_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "models", "bge-m3"
         )
-        self.assertEqual(
-            os.path.basename(config["tokenizer_local_dir"]), ACADEMIC_TOKENIZER_LOCAL_DIRNAME
-        )
+        if os.path.isdir(bge_m3_dir):
+            self.assertEqual(os.path.basename(config["tokenizer_local_dir"]), "bge-m3")
+        else:
+            self.assertEqual(config["tokenizer_model"], EMBEDDING_MODEL_NAME)
+            self.assertEqual(config["tokenizer_model"], ACADEMIC_TOKENIZER_MODEL_NAME)
+            self.assertEqual(
+                config["tokenizer_local_dir"],
+                os.path.join("/tmp/cache", "models", "all-MiniLM-L12-v2"),
+            )
+            self.assertEqual(
+                os.path.basename(config["tokenizer_local_dir"]), ACADEMIC_TOKENIZER_LOCAL_DIRNAME
+            )
 
     def test_build_doc_chunks_uses_hybrid_chunks_directly(self):
         rag = MagicMock()
@@ -1584,7 +1593,7 @@ class HierarchicalRetrieverRefactorTests(unittest.TestCase):
         self.assertEqual(payloads["section"]["ids"], ["doc-1_paper_sec_0"])
         self.assertEqual(payloads["element"]["metadatas"][0]["section_id"], "doc-1_paper_sec_0")
         self.assertEqual(
-            payloads["element"]["documents"], ["Section: Intro\n\nattention residual block"]
+            payloads["element"]["documents"], ["Paper: demo | Section: Intro\n\nattention residual block"]
         )
         self.assertEqual(
             payloads["element"]["metadatas"][0]["text_content"], "attention residual block"
@@ -1799,9 +1808,11 @@ class FastApiArchitectureRefactorTests(unittest.TestCase):
             [session["title"] for session in sessions_response.json()["sessions"]],
         )
         create_runtime.assert_called_once_with(config.model_init_kwargs)
+        # 首建库放到后台线程，避免阻塞端口开放。
         app.state.context.embedding_service.bootstrap_local_corpus.assert_called_once_with(
             fake_model,
             app.state.context.rag_lock,
+            background=True,
         )
 
 

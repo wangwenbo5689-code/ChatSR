@@ -77,14 +77,68 @@ def _leaf_title_from_section_key(section_key: str) -> str:
     return section_key.split(" > ")[-1].strip() or "Document"
 
 
-def _build_element_retrieval_text(text: str, section_title: str) -> str:
+def _build_table_retrieval_body(text: str, max_chars: int = 640) -> str:
+    """为表格分块生成紧凑的检索文本（表注 + 表头 + 前几行），避免大表稀释语义向量。"""
+    raw = str(text or "").strip()
+    if len(raw) <= max_chars:
+        return raw
+    lines = [line.rstrip() for line in raw.splitlines() if line.strip()]
+    kept: list[str] = []
+    data_rows = 0
+    seen_sep = False
+    for line in lines:
+        stripped = line.strip()
+        is_table_row = stripped.startswith("|") or stripped.count("|") >= 2
+        if is_table_row:
+            if re.match(r"^\|?[\s:\-|]+\|?$", stripped):
+                seen_sep = True
+                kept.append(line)
+                continue
+            if seen_sep:
+                data_rows += 1
+                if data_rows > 6:
+                    continue
+        kept.append(line)
+        if sum(len(item) + 1 for item in kept) >= max_chars:
+            break
+    summary = "\n".join(kept).strip()
+    if len(summary) > max_chars:
+        summary = summary[:max_chars].rstrip()
+    return summary or raw[:max_chars].rstrip()
+
+
+def _build_element_retrieval_text(
+    text: str,
+    section_title: str,
+    *,
+    paper_title: str = "",
+    section_hierarchy: str = "",
+    element_type: str = "text",
+) -> str:
     body = str(text or "").strip()
+    # 剥离历史分块器可能遗留的 [父级标题] 前缀，统一为单一 Contextual 前缀
+    body = re.sub(r"^\[[^\]\n]+\]\s*\n+", "", body, count=1).strip()
+    if str(element_type or "").lower() == "table":
+        body = _build_table_retrieval_body(body)
+
+    header_parts: list[str] = []
+    paper = str(paper_title or "").strip()
+    if paper and paper.lower() not in {"document", "unknown", "未知"}:
+        header_parts.append(f"Paper: {paper}")
+
+    hierarchy = str(section_hierarchy or "").strip()
     title = str(section_title or "").strip()
-    if not title or title.lower() == "document":
+    section_label = (
+        hierarchy
+        if hierarchy and hierarchy.lower() != "document"
+        else (title if title and title.lower() != "document" else "")
+    )
+    if section_label and not body.lower().startswith(section_label.lower()):
+        header_parts.append(f"Section: {section_label}")
+
+    if not header_parts:
         return body
-    if body.lower().startswith(title.lower()):
-        return body
-    return f"Section: {title}\n\n{body}".strip()
+    return f"{' | '.join(header_parts)}\n\n{body}".strip()
 
 
 def _is_abstract_title(value: Any) -> bool:
@@ -475,6 +529,7 @@ def _build_element_payloads(
     paper_title: str,
     child_items: list[dict[str, Any]],
     section_names: list[str],
+    abstract_text: str = "",
 ) -> dict[str, Any]:
     """构建元素 payloads
 
@@ -531,13 +586,56 @@ def _build_element_payloads(
             "text_content": text,
             "is_noise_section": is_noise_section,
         }
-        # 图片元数据以 JSON 字符串透传，供检索结果在回答末尾展示原图。
+        # 图片与页内坐标框元数据以 JSON 字符串透传，供回答展示原图与原文定位高亮。
         images_json = meta.get("images")
         if images_json:
             element_meta["images"] = images_json
+        bboxes_json = meta.get("bboxes")
+        if bboxes_json:
+            element_meta["bboxes"] = bboxes_json
         element_ids.append(element_id)
-        element_docs.append(_build_element_retrieval_text(text, section_title))
+        element_docs.append(
+            _build_element_retrieval_text(
+                text,
+                section_title,
+                paper_title=paper_title,
+                section_hierarchy=section_key,
+                element_type=element_meta["element_type"],
+            )
+        )
         element_metas.append(element_meta)
+
+    clean_abstract = str(abstract_text or "").strip()
+    if clean_abstract:
+        abstract_id = f"{paper_id}_abstract_0"
+        abstract_meta = {
+            "level": "element",
+            "element_id": abstract_id,
+            "parent_id": paper_id,
+            "paper_id": paper_id,
+            "paper_title": paper_title,
+            "section_id": "",
+            "section_title": "Abstract",
+            "section_hierarchy": "Abstract",
+            "element_type": "abstract",
+            "position": 1,
+            "page": 1,
+            "chunk_index": len(element_ids),
+            "doc_hash": doc_hash,
+            "text_content": clean_abstract,
+            "is_noise_section": False,
+        }
+        element_ids.append(abstract_id)
+        element_docs.append(
+            _build_element_retrieval_text(
+                clean_abstract,
+                "Abstract",
+                paper_title=paper_title,
+                section_hierarchy="Abstract",
+                element_type="abstract",
+            )
+        )
+        element_metas.append(abstract_meta)
 
     return {
         "ids": element_ids,
@@ -589,6 +687,7 @@ def build_hierarchical_document_payloads(
         paper_title=paper_title,
         child_items=child_items,
         section_names=section_payload["names"],
+        abstract_text=abstract_text,
     )
 
     return {

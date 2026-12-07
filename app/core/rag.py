@@ -10,7 +10,7 @@ from typing import Any
 
 from loguru import logger
 
-from app.core.docling_extractor import create_docling_extractor
+from app.core.docling_extractor import create_docling_extractor, has_local_formula_model
 from app.core.hierarchical_retriever import HierarchicalChromaRetriever
 from app.core.rag_common import (
     _merge_generation_limits,
@@ -69,6 +69,7 @@ class Rag:
         history_keep_last_turns: int = DEFAULT_HISTORY_KEEP_TURNS,
         docling_use_ocr: bool = True,
         docling_table_structure: bool = True,
+        docling_formula_enrichment: bool | None = None,
         query_expansion: bool = True,
         chroma_persist_directory: str = "./corpus_embs/chroma",
         generation_limits: dict[str, Any] | None = None,
@@ -78,6 +79,22 @@ class Rag:
         api_protocol: str | None = None,
         api_timeout: int = DEFAULT_API_TIMEOUT,
         api_version: str | None = None,
+        embedding_provider: str = "local",
+        embedding_model_name_or_path: str | None = None,
+        embedding_api_base_url: str | None = None,
+        embedding_api_key: str | None = None,
+        embedding_api_timeout: int = 60,
+        embedding_batch_size: int = 16,
+        embedding_use_fp16: bool = True,
+        embedding_local_fallback_path: str | None = None,
+        rerank_provider: str = "local",
+        rerank_api_base_url: str | None = None,
+        rerank_api_key: str | None = None,
+        rerank_api_model: str | None = None,
+        rerank_api_timeout: int = 30,
+        rerank_batch_size: int = 8,
+        rerank_use_fp16: bool = True,
+        rerank_fallback_local: bool = True,
     ):
         """初始化 RAG 模型
 
@@ -108,11 +125,42 @@ class Rag:
         self.prompt_template = PROMPT_TEMPLATE
         self.save_corpus_emb_dir = save_corpus_emb_dir
         self.rerank_model_name_or_path = rerank_model_name_or_path or DEFAULT_RERANK_MODEL_NAME
+        self.embedding_model_name_or_path = embedding_model_name_or_path or EMBEDDING_MODEL_NAME
+        self.embedding_config: dict[str, Any] = {
+            "provider": embedding_provider,
+            "api_base_url": embedding_api_base_url,
+            "api_key": embedding_api_key,
+            "api_timeout": embedding_api_timeout,
+            "batch_size": embedding_batch_size,
+            "use_fp16": embedding_use_fp16,
+            "fallback_local_path": embedding_local_fallback_path,
+        }
+        self.rerank_config: dict[str, Any] = {
+            "provider": rerank_provider,
+            "api_base_url": rerank_api_base_url,
+            "api_key": rerank_api_key,
+            "api_model": rerank_api_model,
+            "api_timeout": rerank_api_timeout,
+            "batch_size": rerank_batch_size,
+            "use_fp16": rerank_use_fp16,
+            "fallback_local": rerank_fallback_local,
+        }
         self.chroma_persist_directory = chroma_persist_directory
         self.use_docling = True
         self.docling_academic_chunker: Any = None
         self._docling_use_ocr = docling_use_ocr
         self._docling_table_structure = docling_table_structure
+        if docling_formula_enrichment is None:
+            env_flag = os.environ.get("CHATSR_DOCLING_FORMULA_ENRICHMENT", "").strip().lower()
+            if env_flag in {"1", "true", "yes", "on"}:
+                resolved_formula = True
+            elif env_flag in {"0", "false", "no", "off"}:
+                resolved_formula = False
+            else:
+                resolved_formula = has_local_formula_model()
+        else:
+            resolved_formula = bool(docling_formula_enrichment)
+        self._docling_formula_enrichment = resolved_formula
         self._docling_extractor: Any = None
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
@@ -154,6 +202,7 @@ class Rag:
             self._docling_extractor = self._init_docling(
                 getattr(self, "_docling_use_ocr", True),
                 getattr(self, "_docling_table_structure", True),
+                getattr(self, "_docling_formula_enrichment", False),
             )
         return self._docling_extractor
 
@@ -161,12 +210,18 @@ class Rag:
     def docling_extractor(self, value):
         self._docling_extractor = value
 
-    def _init_docling(self, docling_use_ocr: bool, docling_table_structure: bool):
+    def _init_docling(
+        self,
+        docling_use_ocr: bool,
+        docling_table_structure: bool,
+        docling_formula_enrichment: bool = False,
+    ):
         extractor = create_docling_extractor(
             use_ocr=docling_use_ocr,
             ocr_language=None,
             enable_table_structure=docling_table_structure,
             table_structure_mode="accurate",
+            enable_formula_enrichment=docling_formula_enrichment,
         )
         if not extractor:
             raise RuntimeError("Docling is required but not available.")
@@ -176,9 +231,13 @@ class Rag:
     def _init_retriever(self, rerank_model_name_or_path):
         self.hierarchical_retriever = HierarchicalChromaRetriever(
             persist_directory=self.chroma_persist_directory,
-            embedding_model_name_or_path=EMBEDDING_MODEL_NAME,
+            embedding_model_name_or_path=getattr(
+                self, "embedding_model_name_or_path", EMBEDDING_MODEL_NAME
+            ),
             device=str(self.device),
             rerank_model_name_or_path=rerank_model_name_or_path or DEFAULT_RERANK_MODEL_NAME,
+            embedding_config=getattr(self, "embedding_config", None),
+            rerank_config=getattr(self, "rerank_config", None),
         )
         logger.info(f"Using hierarchical Chroma backend: {self.chroma_persist_directory}")
 

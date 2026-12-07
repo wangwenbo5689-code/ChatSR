@@ -1,5 +1,8 @@
 import os
 import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from fastapi import HTTPException
@@ -9,6 +12,25 @@ from loguru import logger
 class EmbeddingLifecycleService:
     def __init__(self, corpus_service):
         self.corpus_service = corpus_service
+        self._status_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._bootstrap_thread: threading.Thread | None = None
+        self._bootstrap_status: dict[str, Any] = {
+            "state": "idle",
+            "total_files": 0,
+            "processed_files": 0,
+            "current_file": "",
+            "failed_files": 0,
+            "error": "",
+        }
+
+    def get_bootstrap_status(self) -> dict[str, Any]:
+        with self._status_lock:
+            return dict(self._bootstrap_status)
+
+    def _set_bootstrap_status(self, **updates: Any) -> None:
+        with self._status_lock:
+            self._bootstrap_status.update(updates)
 
     @staticmethod
     def _chunk_count(model) -> int:
@@ -70,11 +92,60 @@ class EmbeddingLifecycleService:
             "chunk_count": chunk_count,
         }
 
-    def bootstrap_local_corpus(self, model, rag_lock) -> None:
+    def _run_background_bootstrap(self, model, rag_lock, corpus_files: list[str]) -> None:
+        total = len(corpus_files)
+        failed = 0
+        try:
+            for idx, file_path in enumerate(corpus_files, start=1):
+                if self._stop_event.is_set():
+                    logger.info("收到关闭信号，停止后台语料引导")
+                    self._set_bootstrap_status(state="idle", current_file="")
+                    return
+                name = Path(file_path).name
+                self._set_bootstrap_status(
+                    state="running",
+                    total_files=total,
+                    processed_files=idx - 1,
+                    current_file=name,
+                    failed_files=failed,
+                )
+                try:
+                    with rag_lock:
+                        model.add_corpus([file_path])
+                except Exception as exc:  # noqa: BLE001 - 单篇解析失败不阻断其余文献建库
+                    failed += 1
+                    logger.warning(f"后台建库单篇失败 ({name}): {exc}")
+                self._set_bootstrap_status(
+                    processed_files=idx,
+                    failed_files=failed,
+                )
+            self._set_bootstrap_status(
+                state="done",
+                processed_files=total,
+                current_file="",
+                failed_files=failed,
+                error="",
+            )
+            logger.info(
+                f"后台语料建库完成: files={total}, failed={failed}, chunks={self._chunk_count(model)}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.exception(f"后台语料建库异常终止: {exc}")
+            self._set_bootstrap_status(state="error", current_file="", error=str(exc))
+
+    def bootstrap_local_corpus(self, model, rag_lock, *, background: bool = False) -> None:
         state = self.resolve_local_embedding_state(model)
         corpus_files, embedding_dir, embedding_exists = self._unpack_state(state)
         if not corpus_files:
             logger.info("no local corpus files found on startup")
+            self._set_bootstrap_status(
+                state="idle",
+                total_files=0,
+                processed_files=0,
+                current_file="",
+                failed_files=0,
+                error="",
+            )
             return
 
         with rag_lock:
@@ -85,12 +156,53 @@ class EmbeddingLifecycleService:
                     f"loaded local embedding index: {embedding_dir}, "
                     f"chunks={self._chunk_count(model)}"
                 )
-            else:
+                self._set_bootstrap_status(
+                    state="done",
+                    total_files=len(corpus_files),
+                    processed_files=len(corpus_files),
+                    current_file="",
+                    failed_files=0,
+                    error="",
+                )
+                return
+
+        if not background:
+            with rag_lock:
                 model.add_corpus(corpus_files)
                 logger.info(
                     f"loaded local corpus files: {len(corpus_files)}, "
                     f"chunks={self._chunk_count(model)}"
                 )
+            self._set_bootstrap_status(
+                state="done",
+                total_files=len(corpus_files),
+                processed_files=len(corpus_files),
+                current_file="",
+                failed_files=0,
+                error="",
+            )
+            return
+
+        self._stop_event.clear()
+        self._set_bootstrap_status(
+            state="running",
+            total_files=len(corpus_files),
+            processed_files=0,
+            current_file=Path(corpus_files[0]).name,
+            failed_files=0,
+            error="",
+        )
+        worker = threading.Thread(
+            target=self._run_background_bootstrap,
+            args=(model, rag_lock, list(corpus_files)),
+            name="chatsr-corpus-bootstrap",
+            daemon=True,
+        )
+        self._bootstrap_thread = worker
+        worker.start()
+        logger.info(
+            f"已启动后台异步建库线程，共 {len(corpus_files)} 篇本地文献（服务立即开放访问）"
+        )
 
     def save_embeddings(self, model, rag_lock) -> dict:
         state = self.resolve_local_embedding_state(model)
@@ -119,11 +231,9 @@ class EmbeddingLifecycleService:
             return self._embedding_payload(embedding_dir, model)
 
     def shutdown(self) -> None:
-        """应用关闭时的清理逻辑。
-
-        当前版本以日志记录为主，后续可扩展：
-        - 保存未落盘的 embedding 索引
-        - 关闭 Chroma 连接
-        - 释放 GPU 资源
-        """
+        """应用关闭时的清理逻辑：通知后台建库线程停止并短暂等待退出。"""
+        self._stop_event.set()
+        worker = self._bootstrap_thread
+        if worker is not None and worker.is_alive():
+            worker.join(timeout=2.0)
         logger.info("EmbeddingLifecycleService 清理完成")

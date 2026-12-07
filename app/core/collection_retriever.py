@@ -1,16 +1,15 @@
 """集合级检索器：论文层与元素层的稠密/稀疏召回（BaseCollectionRetriever 及其子类）。
 
-从 hierarchical_retriever.py 拆出，公共导入路径仍可从原模块取得（原模块做了转发）。"""
+稀疏检索已升级为 SQLite FTS5 增量全文索引（见 app.core.fts_index），取代旧版全量内存
+rank-bm25 + pickle 缓存；公共导入路径仍可从 hierarchical_retriever 取得。"""
 
-import hashlib
 import os
-import pickle
 import re
 from typing import Any
 
 from loguru import logger
-from rank_bm25 import BM25Okapi
 
+from app.core.fts_index import SqliteFtsIndex, default_tokenize
 from app.core.hierarchical_types import RetrievalLevel, RetrievalResult
 from app.core.rag_defaults import (
     DEFAULT_ELEMENT_RETRIEVER_TOP_K,
@@ -20,7 +19,8 @@ from app.core.section_filters import (
     is_noise_section_metadata,
 )
 
-BM25_CACHE_VERSION = 2
+# 保留常量导出名以兼容历史导入路径（v3 起已升级为 SQLite FTS5 增量全文索引）
+BM25_CACHE_VERSION = 3
 
 
 class BaseCollectionRetriever:
@@ -43,7 +43,8 @@ class BaseCollectionRetriever:
         self.enable_sparse = bool(enable_sparse)
         self.persist_directory = persist_directory
         self.tokenizer = tokenizer
-        self.bm25: Any = None
+        self.fts_index: SqliteFtsIndex | None = None
+        self.bm25: Any = None  # 保留属性名以兼容外部探测，实际由 fts_index 驱动
         self.doc_ids: list[str] = []
         self.doc_texts: list[str] = []
         self.doc_metadatas: list[dict[str, Any]] = []
@@ -53,14 +54,8 @@ class BaseCollectionRetriever:
     def _tokenize(self, text: str) -> list[str]:
         if not text:
             return []
-        if self._is_chinese_text(text):
-            import jieba
-
-            return list(jieba.cut(text))
-        if self.tokenizer is not None:
-            tokens = self.tokenizer.tokenize(text)
-            return [t for t in tokens if t.strip()]
-        return re.findall(r"[\u4e00-\u9fff]|[a-zA-Z0-9_]+", text.lower())
+        # 统一使用 default_tokenize，避免英文走 BPE/WordPiece 子词分词导致与中文/符号口径不一致
+        return default_tokenize(text)
 
     @staticmethod
     def _detect_chinese_ratio(text: str) -> float:
@@ -117,26 +112,17 @@ class BaseCollectionRetriever:
         if normalized_hashes:
             clauses.append({"doc_hash": {"$in": normalized_hashes}})
         if exclude_noise_sections:
-            section_ids = self._non_noise_section_ids()
-            if section_ids:
-                clauses.append({"section_id": {"$in": section_ids}})
-            elif self._supports_structured_noise_filter():
+            if self._supports_structured_noise_filter():
                 clauses.append({"is_noise_section": False})
+            else:
+                section_ids = self._non_noise_section_ids()
+                if section_ids and len(section_ids) <= 500:
+                    clauses.append({"section_id": {"$in": section_ids}})
         if not clauses:
             return None
         if len(clauses) == 1:
             return clauses[0]
         return {"$and": clauses}
-
-    @staticmethod
-    def _bm25_cache_signature(doc_ids: list[str], doc_texts: list[str]) -> str:
-        digest = hashlib.sha256()
-        for doc_id, text in zip(doc_ids, doc_texts, strict=False):
-            digest.update(str(doc_id).encode("utf-8", errors="ignore"))
-            digest.update(b"\0")
-            digest.update(str(text).encode("utf-8", errors="ignore"))
-            digest.update(b"\0")
-        return digest.hexdigest()
 
     @staticmethod
     def _extract_collection_documents(
@@ -164,81 +150,97 @@ class BaseCollectionRetriever:
             doc_metadatas.append(meta_dict)
         return doc_ids, doc_texts, doc_metadatas
 
-    def _build_bm25_index(self):
-        cache_path = None
-        if self.persist_directory:
-            cache_path = os.path.join(
-                self.persist_directory, f"bm25_cache_{self.collection_label}.pkl"
-            )
+    def _fts_db_path(self) -> str | None:
+        if not self.persist_directory:
+            return None
+        label = self.collection_label or "default"
+        return os.path.join(self.persist_directory, f"fts_{label}.sqlite3")
 
+    def _build_bm25_index(self):
+        """使用 SQLite FTS5 按文档签名增量同步稀疏全文索引（无需全量重算或 pickle）。"""
         try:
             collection_results = self.collection.get()
             self.doc_ids, self.doc_texts, self.doc_metadatas = self._extract_collection_documents(
                 collection_results or {}
             )
-            current_signature = self._bm25_cache_signature(self.doc_ids, self.doc_texts)
         except Exception as e:
-            logger.warning(f"Failed to read {self.collection_label} collection for BM25 index: {e}")
+            logger.warning(f"Failed to read {self.collection_label} collection for FTS5 index: {e}")
             return
 
-        # 尝试从磁盘加载缓存
-        if cache_path and os.path.exists(cache_path):
-            try:
-                with open(cache_path, "rb") as f:
-                    cache_data = pickle.load(f)
-
-                # 检查缓存有效性（通过文档总数对比）
-                if (
-                    cache_data.get("cache_version") == BM25_CACHE_VERSION
-                    and cache_data.get("doc_signature") == current_signature
-                    and len(cache_data.get("doc_ids", [])) == len(self.doc_ids)
-                ):
-                    self.bm25 = cache_data.get("bm25")
-                    self.doc_ids = cache_data.get("doc_ids", [])
-                    self.doc_texts = cache_data.get("doc_texts", [])
-                    self.doc_metadatas = cache_data.get("doc_metadatas", [])
-                    if self.bm25:
-                        logger.info(
-                            f"Loaded BM25 index from cache for {self.collection_label}: {len(self.doc_ids)} documents"
-                        )
-                        return
-                else:
-                    logger.info(f"BM25 cache for {self.collection_label} is stale, rebuilding...")
-            except Exception as e:
-                logger.warning(f"Failed to load BM25 cache for {self.collection_label}: {e}")
-
-        # 重新构建索引
         try:
-            if self.doc_texts:
-                tokenized = [self._tokenize(text) for text in self.doc_texts]
-                self.bm25 = BM25Okapi(tokenized)
-                logger.info(
-                    f"Built BM25 index for {self.collection_label} collection: {len(self.doc_texts)} documents"
+            if self.fts_index is None:
+                self.fts_index = SqliteFtsIndex(
+                    db_path=self._fts_db_path(),
+                    tokenizer=self._tokenize,
                 )
-
-                # 保存到磁盘
-                if cache_path:
-                    try:
-                        os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-                        with open(cache_path, "wb") as f:
-                            pickle.dump(
-                                {
-                                    "cache_version": BM25_CACHE_VERSION,
-                                    "doc_signature": current_signature,
-                                    "bm25": self.bm25,
-                                    "doc_ids": self.doc_ids,
-                                    "doc_texts": self.doc_texts,
-                                    "doc_metadatas": self.doc_metadatas,
-                                },
-                                f,
-                            )
-                        logger.info(f"Saved BM25 index to cache for {self.collection_label}")
-                    except Exception as e:
-                        logger.warning(
-                            f"Failed to save BM25 cache for {self.collection_label}: {e}"
-                        )
+            stats = self.fts_index.sync_from_collection(
+                self.doc_ids, self.doc_texts, self.doc_metadatas
+            )
+            self.bm25 = self.fts_index if stats["total"] > 0 else None
+            logger.info(
+                f"Synced SQLite FTS5 index for {self.collection_label}: "
+                f"total={stats['total']} changed={stats['added_or_updated']} deleted={stats['deleted']}"
+            )
         except Exception as e:
-            logger.warning(f"Failed to build BM25 index for {self.collection_label}s: {e}")
+            logger.warning(f"Failed to sync FTS5 index for {self.collection_label}: {e}")
+
+    def upsert_sparse_documents(
+        self,
+        doc_ids: list[str],
+        doc_texts: list[str],
+        doc_metadatas: list[dict[str, Any]],
+    ) -> None:
+        """增量写入一批文档块到 FTS5 索引。"""
+        if not self.enable_sparse or not doc_ids:
+            return
+        if self.fts_index is None:
+            self.fts_index = SqliteFtsIndex(
+                db_path=self._fts_db_path(),
+                tokenizer=self._tokenize,
+            )
+        filtered_ids: list[str] = []
+        filtered_texts: list[str] = []
+        filtered_metas: list[dict[str, Any]] = []
+        for idx, doc_id in enumerate(doc_ids):
+            meta = dict(doc_metadatas[idx]) if idx < len(doc_metadatas) else {}
+            if is_noise_section_metadata(meta):
+                continue
+            filtered_ids.append(str(doc_id))
+            filtered_texts.append(str(doc_texts[idx]) if idx < len(doc_texts) else "")
+            filtered_metas.append(meta)
+        if filtered_ids:
+            self.fts_index.upsert_documents(filtered_ids, filtered_texts, filtered_metas)
+            self.bm25 = self.fts_index
+            existing_pos = {doc_id: pos for pos, doc_id in enumerate(self.doc_ids)}
+            for doc_id, text, meta in zip(filtered_ids, filtered_texts, filtered_metas, strict=False):
+                pos = existing_pos.get(doc_id)
+                if pos is not None:
+                    self.doc_texts[pos] = text
+                    self.doc_metadatas[pos] = meta
+                else:
+                    existing_pos[doc_id] = len(self.doc_ids)
+                    self.doc_ids.append(doc_id)
+                    self.doc_texts.append(text)
+                    self.doc_metadatas.append(meta)
+
+    def delete_sparse_by_doc_hash(self, doc_hash: str) -> None:
+        """按论文 doc_hash 增量清理 FTS5 索引记录。"""
+        if self.fts_index is not None and doc_hash:
+            self.fts_index.delete_by_doc_hash(doc_hash)
+            normalized = str(doc_hash).strip().lower()
+            kept_ids: list[str] = []
+            kept_texts: list[str] = []
+            kept_metas: list[dict[str, Any]] = []
+            for idx, doc_id in enumerate(self.doc_ids):
+                meta = self._metadata_at(idx)
+                if str(meta.get("doc_hash") or "").strip().lower() == normalized:
+                    continue
+                kept_ids.append(doc_id)
+                kept_texts.append(self.doc_texts[idx] if idx < len(self.doc_texts) else "")
+                kept_metas.append(meta)
+            self.doc_ids = kept_ids
+            self.doc_texts = kept_texts
+            self.doc_metadatas = kept_metas
 
     def _dense_search(
         self,
@@ -292,7 +294,9 @@ class BaseCollectionRetriever:
                     meta_hash = str((meta or {}).get("doc_hash") or "").strip().lower()
                     if meta_hash not in allowed_hashes:
                         continue
-                score = 1.0 / (dist + 1e-8) if dist > 0 else 1.0
+                # 余弦距离越小越相似；dist == 0（完全匹配）必须得分最高，不能退化为 1.0。
+                safe_dist = max(float(dist), 0.0) if dist is not None else 1.0
+                score = 1.0 / (safe_dist + 1e-6)
                 results.append(
                     RetrievalResult(
                         id=doc_id,
@@ -313,54 +317,29 @@ class BaseCollectionRetriever:
         allowed_doc_hashes: set[str] | None = None,
     ) -> list[RetrievalResult]:
         results: list[RetrievalResult] = []
-        if not self.enable_sparse:
-            return results
-        if not self.bm25 or not self.doc_texts:
+        if not self.enable_sparse or self.fts_index is None:
             return results
 
         try:
-            query_tokens = self._tokenize(query)
-            if not query_tokens:
-                return results
-
-            # 直接复用构造时预建的 self.bm25 索引：rank_bm25 的 get_scores 会一次性
-            # 返回全量文档（顺序与 self.doc_texts 一致）的得分，无需每查询都重新分词
-            # 并重建 BM25Okapi —— 这是此前检索慢的主要 CPU 开销来源。
-            all_scores = self.bm25.get_scores(query_tokens)
-
-            allowed_hashes = None
-            if allowed_doc_hashes:
-                allowed_hashes = {
-                    str(doc_hash).strip().lower()
-                    for doc_hash in allowed_doc_hashes
-                    if isinstance(doc_hash, str) and str(doc_hash).strip()
-                }
-
-            scored_indices: list[tuple[int, float]] = []
-            for idx, raw_score in enumerate(all_scores):
-                score = float(raw_score)
-                if score <= 0:
-                    continue
-                meta = self._metadata_at(idx)
+            hits = self.fts_index.search(
+                query,
+                topn=max(int(topn) * 2, int(topn)),
+                allowed_doc_hashes=allowed_doc_hashes,
+            )
+            for doc_id, content, score, meta in hits:
                 if is_noise_section_metadata(meta):
                     continue
-                if allowed_hashes is not None:
-                    meta_hash = str(meta.get("doc_hash") or "").strip().lower()
-                    if meta_hash not in allowed_hashes:
-                        continue
-                scored_indices.append((idx, score))
-
-            scored_indices.sort(key=lambda item: item[1], reverse=True)
-            for idx, score in scored_indices[:topn]:
                 results.append(
                     RetrievalResult(
-                        id=self.doc_ids[idx],
-                        content=self.doc_texts[idx],
+                        id=doc_id,
+                        content=content,
                         score=score,
                         level=self.level,
-                        metadata=self._metadata_at(idx),
+                        metadata=meta,
                     )
                 )
+                if len(results) >= topn:
+                    break
         except Exception as e:
             logger.warning(f"{self.collection_label.capitalize()} sparse search failed: {e}")
         return results

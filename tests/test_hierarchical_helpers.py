@@ -75,6 +75,77 @@ class BaseCollectionRetrieverFilterTests(unittest.TestCase):
         self.assertEqual(where_clause["$and"][0], {"doc_hash": {"$in": ["doc-1"]}})
         self.assertEqual(where_clause["$and"][1], {"section_id": {"$in": ["sec-good"]}})
 
+    def test_where_clause_prefers_structured_noise_flag_when_available(self):
+        retriever = BaseCollectionRetriever.__new__(BaseCollectionRetriever)
+        retriever.doc_metadatas = [
+            {
+                "level": "element",
+                "section_id": "sec-1",
+                "section_title": "Introduction",
+                "is_noise_section": False,
+                "doc_hash": "doc-1",
+            },
+            {
+                "level": "element",
+                "section_id": "sec-2",
+                "section_title": "References",
+                "is_noise_section": True,
+                "doc_hash": "doc-1",
+            },
+        ]
+
+        where_clause = retriever._where_clause_for_doc_hashes({"doc-1"})
+
+        self.assertEqual(where_clause["$and"][0], {"doc_hash": {"$in": ["doc-1"]}})
+        self.assertEqual(where_clause["$and"][1], {"is_noise_section": False})
+
+    def test_dense_search_ranks_zero_distance_highest(self):
+        from unittest.mock import MagicMock
+
+        retriever = BaseCollectionRetriever.__new__(BaseCollectionRetriever)
+        retriever.collection_label = "element"
+        retriever.level = "element"
+        retriever.doc_metadatas = []
+        retriever.embedding_fn = lambda texts: [[0.1, 0.2]]
+        retriever.collection = MagicMock()
+        retriever.collection.query.return_value = {
+            "ids": [["exact", "near"]],
+            "documents": [["exact match text", "near match text"]],
+            "metadatas": [
+                [
+                    {"section_title": "Method", "doc_hash": "doc-1"},
+                    {"section_title": "Method", "doc_hash": "doc-1"},
+                ]
+            ],
+            "distances": [[0.0, 0.25]],
+        }
+
+        results = retriever._dense_search("query", topn=2)
+        by_id = {item.id: item.score for item in results}
+        self.assertGreater(by_id["exact"], by_id["near"])
+
+    def test_noise_section_filter_preserves_appendix_abstract_and_technical_titles(self):
+        from app.core.section_filters import is_noise_section_title
+
+        for keep in (
+            "Appendix A: Proofs",
+            "附录 A",
+            "摘要",
+            "3.2 Feature Correspondence",
+            "4.1 Reference Implementation",
+        ):
+            self.assertFalse(is_noise_section_title(keep), f"should keep: {keep}")
+
+        for drop in (
+            "References",
+            "7. Acknowledgments",
+            "Author Contributions",
+            "参考文献",
+            "致谢",
+            "Correspondence",
+        ):
+            self.assertTrue(is_noise_section_title(drop), f"should drop: {drop}")
+
 
 class HierarchicalPayloadBuilderTests(unittest.TestCase):
     def test_normalize_chunk_items_centralizes_text_and_metadata_cleanup(self):
@@ -141,7 +212,7 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
         self.assertEqual(payloads["element"]["metadatas"][0]["section_id"], "doc-1_paper_sec_0")
         self.assertEqual(payloads["element"]["metadatas"][0]["parent_id"], "doc-1_paper_sec_0")
         self.assertEqual(
-            payloads["element"]["documents"][0], "Section: Intro\n\nattention residual block"
+            payloads["element"]["documents"][0], "Paper: demo | Section: Intro\n\nattention residual block"
         )
         self.assertEqual(
             payloads["element"]["metadatas"][0]["text_content"], "attention residual block"
@@ -368,7 +439,10 @@ class HierarchicalPayloadBuilderTests(unittest.TestCase):
         self.assertEqual(section_meta["section_hierarchy"], "Introduction > Motivation")
         self.assertEqual(element_meta["section_title"], "Motivation")
         self.assertEqual(element_meta["section_hierarchy"], "Introduction > Motivation")
-        self.assertEqual(payloads["element"]["documents"][0], "motivation details")
+        self.assertEqual(
+            payloads["element"]["documents"][0],
+            "Paper: demo | Section: Introduction > Motivation\n\nmotivation details",
+        )
         self.assertEqual(element_meta["text_content"], "motivation details")
 
 
@@ -1000,6 +1074,116 @@ class ParentDocumentRetrieverTests(unittest.TestCase):
         self.assertEqual(payload["citations"][0]["paper_id"], "doc-2_paper")
         self.assertIn("Attention Paper", payload["blocks"][0])
         self.assertNotIn("Residual Paper", payload["blocks"][0])
+
+    def test_payloads_retain_abstract_strip_legacy_prefix_and_summarize_tables(self):
+        long_rows = "\n".join(f"| Model-{i} | {90 + i * 0.1:.1f} | {10 + i} |" for i in range(25))
+        full_table = (
+            "Table 1: Main results on CIFAR-10.\n"
+            "| Model | Score | Params |\n"
+            "| --- | --- | --- |\n"
+            f"{long_rows}"
+        )
+        payloads = build_hierarchical_document_payloads(
+            doc_hash="doc-opt",
+            doc_file="/tmp/ddpm.pdf",
+            chunk_items=[
+                {
+                    "text": "Abstract: Diffusion models achieve high sample quality.",
+                    "metadata": {
+                        "paper_title": "Denoising Diffusion Probabilistic Models",
+                        "section_title": "Abstract",
+                        "section_hierarchy": "Abstract",
+                        "source_type": "text",
+                        "page": 1,
+                    },
+                },
+                {
+                    "text": "[3 Method]\nForward process adds Gaussian noise.",
+                    "metadata": {
+                        "paper_title": "Denoising Diffusion Probabilistic Models",
+                        "section_title": "Forward Process",
+                        "section_hierarchy": "3 Method > Forward Process",
+                        "source_type": "text",
+                        "page": 2,
+                    },
+                },
+                {
+                    "text": full_table,
+                    "metadata": {
+                        "paper_title": "Denoising Diffusion Probabilistic Models",
+                        "section_title": "4 Experiments",
+                        "section_hierarchy": "4 Experiments",
+                        "source_type": "table",
+                        "page": 5,
+                    },
+                },
+            ],
+        )
+
+        elem_ids = payloads["element"]["ids"]
+        elem_docs = payloads["element"]["documents"]
+        elem_metas = payloads["element"]["metadatas"]
+
+        # 正文去除了重复 [3 Method] 前缀，并统一为 Paper | Section 前缀
+        self.assertTrue(
+            elem_docs[0].startswith(
+                "Paper: Denoising Diffusion Probabilistic Models | Section: 3 Method > Forward Process\n\nForward process"
+            )
+        )
+        # 表格检索文本被精简，完整表格保留在 text_content
+        self.assertLess(len(elem_docs[1]), len(full_table))
+        self.assertIn("Table 1: Main results on CIFAR-10.", elem_docs[1])
+        self.assertEqual(elem_metas[1]["text_content"], full_table)
+        # 摘要保留在 element_collection 末尾
+        self.assertEqual(elem_ids[-1], "doc-opt_paper_abstract_0")
+        self.assertEqual(elem_metas[-1]["element_type"], "abstract")
+        self.assertIn("Diffusion models achieve high sample quality.", elem_docs[-1])
+
+    def test_default_tokenize_filters_stopwords_and_falls_back(self):
+        from app.core.fts_index import default_tokenize
+
+        tokens = default_tokenize("What is the FID score of GPT-3 in d_k?")
+        self.assertNotIn("what", tokens)
+        self.assertNotIn("the", tokens)
+        self.assertNotIn("of", tokens)
+        self.assertIn("fid", tokens)
+        self.assertIn("gpt-3", tokens)
+        self.assertIn("d_k", tokens)
+
+        zh_tokens = default_tokenize("请问这篇论文的方法和实验如何？")
+        self.assertNotIn("请问", zh_tokens)
+        self.assertNotIn("这篇", zh_tokens)
+        self.assertIn("方法", zh_tokens)
+        self.assertIn("实验", zh_tokens)
+
+        # 全为停用词时兜底返回，避免空查询
+        self.assertTrue(default_tokenize("the of in"))
+
+    def test_upsert_section_collection_skips_embedding_fn(self):
+        retriever = HybridRetriever.__new__(HybridRetriever)
+        calls: list[list[str]] = []
+        upserted: list[dict[str, object]] = []
+
+        class _FakeSecCollection:
+            def count(self):
+                return 0
+
+            def upsert(self, **kwargs):
+                upserted.append(kwargs)
+
+        retriever.embedding_fn = lambda docs: calls.append(list(docs)) or [[0.1, 0.2, 0.3] for _ in docs]
+        retriever.section_collection = _FakeSecCollection()
+        retriever._last_embedding_dim = 4
+        retriever._load_index_fingerprint = lambda: None
+
+        retriever.upsert_section_collection(
+            ids=["sec-1"],
+            documents=["very long section text"],
+            metadatas=[{"section_id": "sec-1"}],
+        )
+        self.assertEqual(calls, [])
+        self.assertEqual(len(upserted), 1)
+        self.assertEqual(upserted[0]["embeddings"], [[1.0, 0.0, 0.0, 0.0]])
 
 
 if __name__ == "__main__":

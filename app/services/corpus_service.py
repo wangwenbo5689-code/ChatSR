@@ -38,7 +38,9 @@ class CorpusService:
         return hasher.hexdigest()
 
     @staticmethod
-    def _write_upload_to_temp(upload_file: UploadFile, temp_path: str) -> tuple[bytes, int]:
+    def _write_upload_to_temp(
+        upload_file: UploadFile, temp_path: str, max_bytes: int | None = None
+    ) -> tuple[bytes, int]:
         try:
             upload_file.file.seek(0)
         except Exception:
@@ -54,6 +56,8 @@ class CorpusService:
                 if not first_bytes:
                     first_bytes = chunk[:8]
                 total_size += len(chunk)
+                if max_bytes is not None and total_size > max_bytes:
+                    break
                 out.write(chunk)
         return first_bytes, total_size
 
@@ -211,7 +215,10 @@ class CorpusService:
                 filename = upload_file.filename or ""
                 ext = Path(filename).suffix.lower()
                 temp_path = os.path.join(temp_dir, f"{uuid.uuid4().hex}{ext or '.tmp'}")
-                first_bytes, total_size = self._write_upload_to_temp(upload_file, temp_path)
+                max_bytes = self.max_file_size_mb * FILE_READ_CHUNK_SIZE_BYTES
+                first_bytes, total_size = self._write_upload_to_temp(
+                    upload_file, temp_path, max_bytes=max_bytes
+                )
 
                 invalid_reason = self._validate_upload(
                     filename=filename,

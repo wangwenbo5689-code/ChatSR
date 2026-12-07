@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import BackgroundTasks
 from loguru import logger
 
+from app.core.followup_suggestions import build_followup_suggestions
 from app.core.session_memory import (
     build_scope_reference_hint,
     build_session_memory_block,
@@ -15,6 +16,10 @@ from app.core.session_memory import (
     update_session_memory,
 )
 from app.services.chat_attachment_service import ChatAttachmentError
+from app.services.comparison_chat import (
+    build_comparison_followups,
+    build_comparison_sources,
+)
 from app.services.reading_chat import build_reading_answer, chunk_markdown
 
 
@@ -68,6 +73,7 @@ class ChatService:
         attachment_service=None,
         kb_retrieval_enabled: bool = True,
         reading_target=None,
+        comparison_target=None,
     ):
         query_id = str(uuid.uuid4())
         with session_lock:
@@ -82,6 +88,7 @@ class ChatService:
         scope_hint = build_scope_reference_hint(
             f"{message}\n{memory_snapshot.get('topic') or ''}",
             selected_doc_paths,
+            memory=memory_snapshot,
         )
         if scope_hint:
             memory_block = "\n\n".join(part for part in [memory_block, scope_hint] if part)
@@ -98,6 +105,108 @@ class ChatService:
         kb_enabled = bool(kb_retrieval_enabled)
         direct_answer = False
         retrieval_mode = "kb" if kb_enabled else "direct"
+
+        # 多文献横向对比：直接流式输出六维证据矩阵与综合结论，并落入会话历史与记忆。
+        if comparison_target and kb_enabled and not attachment:
+            yield self._sse({"type": "progress", "content": "正在抽取多篇文献的六维证据矩阵…"})
+            comparison_matrix: dict[str, Any] | None = None
+            streamed_any_delta = False
+            comparison_ok = False
+            try:
+                for event in comparison_target():
+                    if not isinstance(event, dict):
+                        continue
+                    ev_type = event.get("type")
+                    if ev_type == "matrix" and isinstance(event.get("data"), dict):
+                        comparison_matrix = dict(event["data"])
+                        intent = "comparison"
+                        retrieval_mode = "comparison"
+                        self._log(
+                            "info",
+                            "chat_comparison_started",
+                            session_id=session_id,
+                            query_id=query_id,
+                            doc_count=len(comparison_matrix.get("documents") or []),
+                            evidence=comparison_matrix.get("evidence_count"),
+                            cached=bool(comparison_matrix.get("cached")),
+                        )
+                        yield self._sse(
+                            {
+                                "type": "start",
+                                "query_id": query_id,
+                                "intent": intent,
+                                "retrieval_mode": retrieval_mode,
+                            }
+                        )
+                        yield self._sse({"type": "comparison", "data": comparison_matrix})
+                    elif ev_type == "delta":
+                        piece = str(event.get("content") or "")
+                        if piece:
+                            streamed_any_delta = True
+                            assistant_full += piece
+                            yield self._sse({"type": "delta", "content": piece})
+                    elif ev_type == "done":
+                        final_md = str(event.get("synthesis_markdown") or "")
+                        final_mode = str(event.get("synthesis_mode") or "extractive")
+                        if not streamed_any_delta and final_md:
+                            for piece in chunk_markdown(final_md):
+                                assistant_full += piece
+                                yield self._sse({"type": "delta", "content": piece})
+                        if comparison_matrix is not None:
+                            comparison_matrix["synthesis_mode"] = final_mode
+                            comparison_matrix["synthesis_markdown"] = assistant_full or final_md
+                            if event.get("cached") is not None:
+                                comparison_matrix["cached"] = bool(event.get("cached"))
+                        comparison_ok = comparison_matrix is not None
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"对话多文献对比失败，回退常规检索：{exc}")
+                comparison_ok = False
+
+            if comparison_ok and comparison_matrix is not None:
+                reference_sources = build_comparison_sources(comparison_matrix)
+                followups = build_comparison_followups(comparison_matrix)
+                with session_lock:
+                    updated_memory = update_session_memory(
+                        memory_snapshot,
+                        question=message,
+                        answer=assistant_full,
+                        sources=reference_sources,
+                        scope=scope,
+                        abstained=False,
+                    )
+                    final_history = self.session_store.store_chat_turn(
+                        sessions,
+                        session_id,
+                        message,
+                        assistant_full,
+                        sources=reference_sources,
+                        images=[],
+                        memory=updated_memory,
+                        comparison=comparison_matrix,
+                    )
+                background_tasks.add_task(
+                    self._background_compress,
+                    model,
+                    sessions,
+                    session_lock,
+                    final_history,
+                    latest_summary,
+                    session_id,
+                    self.session_store,
+                )
+                done_payload: dict[str, Any] = {
+                    "type": "done",
+                    "query_id": query_id,
+                    "intent": "comparison",
+                    "retrieval_mode": "comparison",
+                    "comparison": comparison_matrix,
+                }
+                if reference_sources:
+                    done_payload["sources"] = reference_sources
+                if followups:
+                    done_payload["followups"] = followups
+                yield self._sse(done_payload)
+                return
 
         # 单篇精读：模型自主读章节，结果按问答页格式直接落进气泡。
         reading_result = None
@@ -118,7 +227,11 @@ class ChatService:
 
             threading.Thread(target=_reading_worker, daemon=True, name="reading-agent").start()
             while True:
-                kind, payload = events.get()
+                try:
+                    kind, payload = events.get(timeout=15.0)
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+                    continue
                 if kind == "progress":
                     yield self._sse({"type": "progress", "content": str(payload)})
                     continue
@@ -196,6 +309,14 @@ class ChatService:
                 done_payload["images"] = reference_images
             if reference_sources:
                 done_payload["sources"] = reference_sources
+            followups = build_followup_suggestions(
+                message,
+                assistant_full,
+                reference_sources,
+                abstained=False,
+            )
+            if followups:
+                done_payload["followups"] = followups
             yield self._sse(done_payload)
             return
 
@@ -392,8 +513,13 @@ class ChatService:
                 yield self._sse({"type": "delta", "content": chunk})
 
             with session_lock:
+                # 重新读取锁内最新 memory，避免覆盖流式期间并发保存的检索范围（PATCH /scope）。
+                live_session = self.session_store.ensure_session(sessions, session_id)
+                latest_memory = normalize_session_memory(
+                    (live_session.get("meta") or {}).get("memory")
+                )
                 updated_memory = update_session_memory(
-                    memory_snapshot,
+                    latest_memory,
                     question=message,
                     answer=assistant_full,
                     sources=reference_sources,
@@ -445,6 +571,14 @@ class ChatService:
                 done_payload["images"] = reference_images
             if reference_sources:
                 done_payload["sources"] = reference_sources
+            followups = build_followup_suggestions(
+                message,
+                assistant_full,
+                reference_sources,
+                abstained=abstained,
+            )
+            if followups:
+                done_payload["followups"] = followups
             if abstained:
                 done_payload["abstained"] = True
                 done_payload["abstain_reason"] = abstain_reason

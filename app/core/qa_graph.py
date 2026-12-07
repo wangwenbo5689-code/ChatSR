@@ -1,17 +1,17 @@
-"""问答编排图（LangGraph）。
+"""问答编排状态机（纯 Python 确定性实现）。
 
 设计边界：
-- 本模块只负责“编排”，不实现检索与生成：意图分类、查询扩展、三态流水线选择、
-  充分性判定、证据不足时的重试与拒答，全部通过调用 RagRetrievalService 的既有方法完成；
-- 生成（流式输出）留在图之外，图只产出 references / 意图 / 拒答状态，
+- 本模块只负责“编排”，不实现检索与生成：意图分类、查询扩展、策略流水线选择、
+  充分性判定、证据不足时的定向重试与拒答，全部通过调用 RagRetrievalService 的既有方法完成；
+- 生成（流式输出）留在状态机之外，状态机只产出 references / 意图 / 拒答状态，
   因此不会破坏现有 SSE 流式链路；
-- LangGraph 不可用时返回 None，由调用方回退到原有的过程式流水线。
+- 去除重型图框架依赖，采用显式纯 Python 状态流转，调试栈短一半且零冷启动开销。
 
-图结构：
+状态流转：
     resolve_intent -> validate_document_scope -> select_strategy -> expand -> retrieve -> grade
-      -+-> done(END)
+      -+-> done
       +-> rewrite(定向换策略/原始查询重试) -> expand
-      +-> abstain -> END
+      +-> abstain
 """
 
 from __future__ import annotations
@@ -23,14 +23,9 @@ from loguru import logger
 from app.core.evidence_contract import build_evidence_report
 from app.core.retrieval_strategies import select_strategy_with_scores
 
-try:  # pragma: no cover - 依赖缺失时走回退路径
-    from langgraph.graph import END, StateGraph
-except Exception:  # noqa: BLE001
-    END = None
-    StateGraph = None
-
 MAX_RETRIES = 1
 MAX_EVIDENCE_RETRIES = 1
+MAX_TRANSITIONS = 4
 ABSTAIN_NO_EVIDENCE = "no_evidence"
 ABSTAIN_INSUFFICIENT_EVIDENCE = "insufficient_evidence"
 ABSTAIN_DOCUMENT_SELECTION = "document_selection_required"
@@ -74,36 +69,27 @@ class QaOrchestrator:
     def __init__(self, service):
         self.service = service
         self.rag = service.rag
-        self.available = StateGraph is not None
-        self._graph = self._build() if self.available else None
+        self.available = True
 
-    # ------------------------------------------------------------------
-    # 图构建
-    # ------------------------------------------------------------------
-    def _build(self):
-        graph = StateGraph(QaState)
-        graph.add_node("resolve_intent", self._resolve_intent)
-        graph.add_node("validate_document_scope", self._validate_document_scope)
-        graph.add_node("select_strategy", self._select_strategy)
-        graph.add_node("expand", self._expand)
-        graph.add_node("retrieve", self._retrieve)
-        graph.add_node("grade", self._grade)
-        graph.add_node("rewrite", self._rewrite)
-        graph.add_node("abstain", self._mark_abstain)
-        graph.set_entry_point("resolve_intent")
-        graph.add_edge("resolve_intent", "validate_document_scope")
-        graph.add_edge("validate_document_scope", "select_strategy")
-        graph.add_edge("select_strategy", "expand")
-        graph.add_edge("expand", "retrieve")
-        graph.add_edge("retrieve", "grade")
-        graph.add_conditional_edges(
-            "grade",
-            self._route_after_grade,
-            {"done": END, "retry": "rewrite", "abstain": "abstain"},
-        )
-        graph.add_edge("rewrite", "expand")
-        graph.add_edge("abstain", END)
-        return graph.compile()
+    def _run_state_machine(self, initial_state: QaState) -> QaState:
+        """纯 Python 确定性状态机执行主循环。"""
+        state: QaState = dict(initial_state)
+        state.update(self._resolve_intent(state))
+        state.update(self._validate_document_scope(state))
+        state.update(self._select_strategy(state))
+
+        for _ in range(MAX_TRANSITIONS):
+            state.update(self._expand(state))
+            state.update(self._retrieve(state))
+            state.update(self._grade(state))
+            route = self._route_after_grade(state)
+            if route == "retry":
+                state.update(self._rewrite(state))
+                continue
+            if route == "abstain":
+                state.update(self._mark_abstain(state))
+            break
+        return state
 
     # ------------------------------------------------------------------
     # 节点
@@ -323,9 +309,9 @@ class QaOrchestrator:
         返回 {"references", "intent", "strategy_id", "strategy_scores", "abstained",
         "abstain_reason", "retries"}；图不可用时返回 None，调用方回退过程式流水线。
         """
-        if not self.available or self._graph is None:
+        if not self.available:
             return None
-        result = self._graph.invoke(
+        result = self._run_state_machine(
             QaState(
                 query=query,
                 intent=(intent or ""),

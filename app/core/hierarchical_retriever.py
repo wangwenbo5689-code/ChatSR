@@ -52,11 +52,15 @@ class HierarchicalChromaRetriever:
         embedding_model_name_or_path: str,
         device: str = "cpu",
         rerank_model_name_or_path: str = DEFAULT_RERANK_MODEL_NAME,
+        embedding_config: dict[str, Any] | None = None,
+        rerank_config: dict[str, Any] | None = None,
     ):
         self.persist_directory = persist_directory
         self.embedding_model_name_or_path = embedding_model_name_or_path
         self.device = device
         self.rerank_model_name_or_path = rerank_model_name_or_path
+        self.embedding_config = dict(embedding_config or {})
+        self.rerank_config = dict(rerank_config or {})
         self.retriever = self._create_retriever()
         self.langchain_embeddings = self.retriever.langchain_embeddings
 
@@ -66,7 +70,14 @@ class HierarchicalChromaRetriever:
             embedding_model_name_or_path=self.embedding_model_name_or_path,
             device=self.device,
             rerank_model_name_or_path=self.rerank_model_name_or_path,
+            embedding_config=getattr(self, "embedding_config", None),
+            rerank_config=getattr(self, "rerank_config", None),
         )
+
+    def get_embedding_status(self) -> dict[str, Any]:
+        if hasattr(self.retriever, "get_embedding_status"):
+            return self.retriever.get_embedding_status()
+        return {}
 
     def refresh_indexes(self):
         self.retriever.refresh_indexes()
@@ -215,7 +226,7 @@ class HierarchicalChromaRetriever:
             if ids:
                 collection.delete(ids=[str(record_id) for record_id in ids])
             deleted[level] = len(ids)
-        self.refresh_indexes()
+        self.refresh_indexes() if not self.retriever.delete_sparse_doc(resolved_hash) else None
         return deleted
 
     def _list_collection_records(
@@ -323,7 +334,7 @@ class HierarchicalChromaRetriever:
         payloads = build_hierarchical_document_payloads(
             doc_hash=doc_hash, doc_file=doc_file, chunk_items=normalized_chunks
         )
-        for level in ("paper", "section", "element"):
+        for level in ("paper", "element"):
             level_payload = payloads[level]
             if not level_payload["ids"]:
                 continue
@@ -334,20 +345,26 @@ class HierarchicalChromaRetriever:
                 documents=level_payload["documents"],
                 metadatas=level_payload["metadatas"],
             )
-        self.refresh_indexes()
-
-    def get_chroma_store(self, collection_name: str):
-        """获取 langchain_chroma.Chroma 实例（用于 LCEL 链集成）。
-
-        底层复用已有的 ChromaDB collection，共享持久化目录和嵌入函数。
-        """
-        from langchain_chroma import Chroma
-
-        return Chroma(
-            collection_name=collection_name,
-            embedding_function=self.langchain_embeddings,
-            persist_directory=self.persist_directory,
-        )
+        section_payload = payloads["section"]
+        if section_payload["ids"]:
+            if hasattr(self.retriever, "upsert_section_collection"):
+                self.retriever.upsert_section_collection(
+                    ids=section_payload["ids"],
+                    documents=section_payload["documents"],
+                    metadatas=section_payload["metadatas"],
+                )
+            else:
+                self.retriever.upsert_collection(
+                    self.retriever.section_collection,
+                    ids=section_payload["ids"],
+                    documents=section_payload["documents"],
+                    metadatas=section_payload["metadatas"],
+                )
+        if not (
+            hasattr(self.retriever, "upsert_sparse_payloads")
+            and self.retriever.upsert_sparse_payloads(payloads)
+        ):
+            self.refresh_indexes()
 
     def retrieve(
         self,
