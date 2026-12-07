@@ -126,6 +126,53 @@ class ComparisonAgentTests(unittest.TestCase):
         )
         self.assertEqual(payload["aspects"][0]["label"], "研究问题")
 
+    def test_lower_is_better_metric_not_flagged_as_conflict(self):
+        docs = copy.deepcopy(build_documents())
+        experiment = next(
+            section
+            for section in docs[DOC_A]["sections"]
+            if section["metadata"]["section_id"] == "s_exp"
+        )
+        experiment["document"] = (
+            "We evaluate on CIFAR-10. "
+            "Our diffusion model outperforms GAN baselines. "
+            "It achieves lower FID (3.17) and lower perplexity across benchmarks."
+        )
+        result = ComparisonAgent(FakeRetriever(docs)).run([DOC_A, DOC_B], aspects=["result"])
+        cells = {cell["doc_hash"]: cell for cell in result["rows"][0]["cells"]}
+        self.assertEqual(cells[DOC_A]["status"], "supported")
+
+    def test_llm_synthesis_enhances_supported_cells_without_fabricating_missing(self):
+        import json
+        from types import SimpleNamespace
+
+        class _FakeLlm:
+            def invoke(self, _messages):
+                return SimpleNamespace(
+                    content=json.dumps(
+                        {
+                            "cell_summaries": {
+                                "data": {
+                                    DOC_A: "在 Cora/Citeseer/PubMed 引文网络上评测。",
+                                    DOC_C: "不应该写入未报告单元格",
+                                }
+                            },
+                            "synthesis_markdown": "## 横向对比结论\nGraphMamba 聚焦图数据，TextRank++ 聚焦摘要。",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+
+        result = ComparisonAgent(self.retriever, llm=_FakeLlm()).run(
+            [DOC_A, DOC_C], aspects=["data"], question="数据集差异"
+        )
+        self.assertEqual(result["synthesis_mode"], "llm")
+        self.assertIn("横向对比结论", result["synthesis_markdown"])
+        cells = {cell["doc_hash"]: cell for cell in result["rows"][0]["cells"]}
+        self.assertEqual(cells[DOC_A]["summary"], "在 Cora/Citeseer/PubMed 引文网络上评测。")
+        self.assertEqual(cells[DOC_C]["status"], "not_reported")
+        self.assertEqual(cells[DOC_C]["summary"], "")
+
 
 if __name__ == "__main__":
     unittest.main()

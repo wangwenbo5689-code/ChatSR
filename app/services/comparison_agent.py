@@ -12,14 +12,47 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from loguru import logger
 
 from app.services.reading_agent import (
     DocumentReader,
     _citation,
+    _clean_text,
+    _message_text,
+    _parse_json_object,
     extract_snippets,
     normalize_doc_hash,
 )
+
+COMPARISON_LLM_SYSTEM_PROMPT = """你是严谨的科研文献横向对比助手。你会收到多篇论文在若干对比维度下已核验的原文证据。
+
+硬性纪律：
+1. 只能依据给定的原文证据归纳，严禁使用外部记忆补全未给出的数值、数据集或结论；
+2. 证据中标记为 not_reported 的单元格绝对不要编造摘要；
+3. 保留具体模型名、数据集、指标名称与原始数值，区分“越低越优”（如 FID/PPL/Error）与“越高越优”（如 BLEU/Accuracy）；严禁出现未解释的裸编号（如“式(12)”“表2”“[1]”）；
+4. 使用简洁专业的简体中文输出一个合法 JSON 对象，不要 Markdown 代码块、不要多余说明：
+{
+  "cell_summaries": {
+    "<aspect_key>": {
+      "<doc_hash>": "1-2句中文要点（不超过120字，保留关键术语与数值）"
+    }
+  },
+  "synthesis_markdown": "## 横向对比结论\\n...（先给一张简洁的 Markdown 对比总表，再按维度分点横向比较核心差异、优势边界、互补性与真实矛盾，给出明确论文名）"
+}"""
+
+COMPARISON_STREAM_SYSTEM_PROMPT = """你是严谨的科研文献横向对比助手。你会收到多篇论文在若干对比维度下已核验的原文证据。
+
+硬性纪律：
+1. 只能依据给定的原文证据归纳，严禁使用外部记忆补全未给出的数值、数据集或结论；
+2. 证据中标记为 not_reported 的单元格必须明确说明“该文献在当前索引中未报告”，绝不编造；
+3. 保留具体模型名、数据集、指标名称与原始数值，区分“越低越优”（如 FID/PPL/Error）与“越高越优”（如 BLEU/Accuracy）；严禁出现未解释的裸编号（如“式(12)”“表2”“[1]”），涉及公式或表格直接写出含义或数字；
+4. 直接使用清晰专业的简体中文 Markdown 输出横向对比结论：先给出一张紧凑的 Markdown 横向总览表，再按维度分点比较核心差异、优势边界、互补性与冲突点（并点明论文标题），不要包裹在 JSON 或代码块中。"""
 
 ASPECTS: dict[str, dict[str, Any]] = {
     "problem": {
@@ -157,33 +190,62 @@ _NEGATIVE_MARKERS = (
 )
 
 
+_LOWER_IS_BETTER_RE = re.compile(
+    r"\b(?:lower|reduce[ds]?|reduc(?:ing|tion)|decrease[ds]?|smaller|less|drop(?:s|ped)?|minimiz(?:e|es|ed|ing))\b"
+    r"[^.;\n]{0,40}"
+    r"\b(?:fid|perplexity|ppl|error|loss|wer|cer|mse|mae|rmse|nll|bpd|bits/dim|latency|cost|memory|flops|variance|hallucination)\b"
+    r"|(?:降低|减少|更低|下降)[^。；\n]{0,16}(?:误差|损失|困惑度|延迟|开销|显存|幻觉|fid|perplexity|error|loss|wer|cer)",
+    re.IGNORECASE,
+)
+
+
+def _sentence_polarity(text: str) -> int:
+    """判定单条结果证据的极性，区分“越低越优”指标（如 lower FID / lower error）。"""
+    lowered = str(text or "").lower()
+    positive = any(marker in lowered for marker in _POSITIVE_MARKERS)
+    negative = any(marker in lowered for marker in _NEGATIVE_MARKERS)
+    if _LOWER_IS_BETTER_RE.search(lowered):
+        positive = True
+        # 如果负向词仅仅来自 lower/decrease 这类“指标越低越好”的修饰，不视为负向结果。
+        strict_negative = (
+            "underperform",
+            "worse",
+            "fail",
+            "cannot",
+            "不如",
+            "低于",
+            "失败",
+        )
+        negative = any(marker in lowered for marker in strict_negative)
+    if positive and not negative:
+        return 1
+    if negative and not positive:
+        return -1
+    return 0
+
+
 def _has_conflict(evidence: list[dict[str, Any]]) -> bool:
     """只在不同证据句出现相反方向时才标记冲突，避免单词表误判。"""
     if len(evidence) < 2:
         return False
-    polarities = []
-    for item in evidence:
-        text = str(item.get("text") or "").lower()
-        positive = any(marker in text for marker in _POSITIVE_MARKERS)
-        negative = any(marker in text for marker in _NEGATIVE_MARKERS)
-        if positive and not negative:
-            polarities.append(1)
-        elif negative and not positive:
-            polarities.append(-1)
+    polarities = [
+        polarity
+        for item in evidence
+        if (polarity := _sentence_polarity(str(item.get("text") or ""))) != 0
+    ]
     return bool(polarities) and min(polarities) < 0 < max(polarities)
 
 
 def _evidence_polarity(evidence: list[dict[str, Any]]) -> int:
     """返回证据的整体方向：正向 1、负向 -1、混合或中性 0。"""
-    positive = False
-    negative = False
-    for item in evidence:
-        text = str(item.get("text") or "").lower()
-        positive = positive or any(marker in text for marker in _POSITIVE_MARKERS)
-        negative = negative or any(marker in text for marker in _NEGATIVE_MARKERS)
-    if positive and not negative:
+    polarities = {
+        polarity
+        for item in evidence
+        if (polarity := _sentence_polarity(str(item.get("text") or ""))) != 0
+    }
+    if polarities == {1}:
         return 1
-    if negative and not positive:
+    if polarities == {-1}:
         return -1
     return 0
 
@@ -199,8 +261,9 @@ def _cell_summary(evidence: list[dict[str, Any]]) -> str:
 
 
 class ComparisonAgent:
-    def __init__(self, retriever: Any):
+    def __init__(self, retriever: Any, llm: Any = None):
         self.retriever = retriever
+        self.llm = llm
 
     def _reader(self, doc_id: str) -> DocumentReader:
         return DocumentReader(self.retriever, doc_id)
@@ -240,13 +303,39 @@ class ComparisonAgent:
         return [key for score, _, key in scored if score > 0]
 
     @staticmethod
+    def _question_bonus_keywords(question: str) -> tuple[str, ...]:
+        """从用户对比提问中提取中英文特征词，用于给维度内相关原文句加权排序。"""
+        text = str(question or "").strip().lower()
+        if not text:
+            return ()
+        terms: list[str] = []
+        seen: set[str] = set()
+        for token in re.findall(r"[a-z0-9][a-z0-9_.-]{2,}|[\u4e00-\u9fff]{2,}", text):
+            if token in {"什么", "哪些", "如何", "怎么", "对比", "比较", "差异", "区别", "论文", "文献"}:
+                continue
+            if token not in seen:
+                seen.add(token)
+                terms.append(token)
+            if len(terms) >= 8:
+                break
+        return tuple(terms)
+
+    @staticmethod
     def _table_evidence(
         reader: DocumentReader,
         aspect: str,
+        *,
+        boost_keywords: tuple[str, ...] = (),
     ) -> list[dict[str, Any]]:
-        tables = reader.read_table_or_figure(max_items=4)["tables"]
+        tables = reader.read_table_or_figure(max_items=6)["tables"]
         evidence: list[dict[str, Any]] = []
-        if aspect not in {"data", "metric", "result"}:
+        allowed_roles = {
+            "method": {"method"},
+            "data": {"experiment"},
+            "metric": {"experiment"},
+            "result": {"experiment"},
+        }.get(aspect)
+        if not allowed_roles:
             return evidence
         for table in tables:
             section = reader.find_section(table["section_id"]) or {
@@ -256,32 +345,36 @@ class ComparisonAgent:
                 "page_start": table["page"],
                 "page_end": table["page"],
             }
-            if reader.section_role(section) != "experiment":
+            if reader.section_role(section) not in allowed_roles:
                 continue
             snippets = extract_snippets(
                 table["text"],
                 ASPECTS[aspect]["keywords"],
                 limit=1,
-                fallback_first=1,
+                fallback_first=1 if aspect != "method" else 0,
                 exclude_keywords=ASPECTS[aspect].get("exclude", ()),
+                boost_keywords=boost_keywords,
             )
             for snippet in snippets:
+                table_page = table.get("page") or section["page_start"]
                 evidence.append(
                     {
+                        "doc_hash": reader.doc_hash,
                         "text": snippet["text"],
                         "matched_terms": list(snippet.get("matched") or []),
                         "section_id": section["section_id"],
                         "section_title": section["section_title"],
                         "section_number": section["section_number"],
-                        "page_start": section["page_start"],
-                        "page_end": section["page_end"],
+                        "page_start": table_page,
+                        "page_end": table_page or section["page_end"],
                         "citation": _citation(
                             reader.title,
                             section["section_title"],
-                            section["page_start"],
-                            section["page_end"],
+                            table_page or 0,
+                            table_page or section["page_end"] or 0,
                         ),
                         "kind": "table",
+                        "bboxes": list(table.get("bboxes") or []),
                     }
                 )
         return evidence
@@ -292,6 +385,7 @@ class ComparisonAgent:
         aspect: str,
         *,
         max_chars_per_section: int,
+        boost_keywords: tuple[str, ...] = (),
     ) -> dict[str, Any]:
         rule = ASPECTS[aspect]
         evidence: list[dict[str, Any]] = []
@@ -303,35 +397,43 @@ class ComparisonAgent:
                 limit=2,
                 fallback_first=1 if aspect in {"problem", "method"} else 0,
                 exclude_keywords=rule.get("exclude", ()),
+                boost_keywords=boost_keywords,
             )
             for snippet in snippets:
                 key = (str(snippet.get("text") or ""), section["section_id"])
                 if key in seen:
                     continue
                 seen.add(key)
+                loc_page, loc_bboxes = reader.find_evidence_location(
+                    section["section_id"], snippet["text"]
+                )
+                page_start = loc_page or section["page_start"]
+                page_end = loc_page or section["page_end"]
                 evidence.append(
                     {
+                        "doc_hash": reader.doc_hash,
                         "text": snippet["text"],
                         "matched_terms": list(snippet.get("matched") or []),
                         "section_id": section["section_id"],
                         "section_title": section["section_title"],
                         "section_number": section["section_number"],
-                        "page_start": section["page_start"],
-                        "page_end": section["page_end"],
+                        "page_start": page_start,
+                        "page_end": page_end,
                         "citation": _citation(
                             reader.title,
                             section["section_title"],
-                            section["page_start"],
-                            section["page_end"],
+                            page_start or 0,
+                            page_end or 0,
                         ),
                         "kind": "text",
+                        "bboxes": loc_bboxes,
                     }
                 )
             if len(evidence) >= 2:
                 break
 
         if len(evidence) < 2:
-            for item in self._table_evidence(reader, aspect):
+            for item in self._table_evidence(reader, aspect, boost_keywords=boost_keywords):
                 key = (str(item.get("text") or ""), item["section_id"])
                 if key in seen:
                     continue
@@ -384,14 +486,14 @@ class ComparisonAgent:
             "reason": f"{len(positive)} 篇给出正向结果，{len(negative)} 篇给出负向结果。",
         }
 
-    def run(
+    def _extract_matrix(
         self,
         doc_ids: list[str],
         *,
         aspects: list[str] | None = None,
         question: str = "",
         max_chars_per_section: int = 2400,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         hashes: list[str] = []
         for value in doc_ids or []:
             hash_value = normalize_doc_hash(value)
@@ -418,7 +520,12 @@ class ComparisonAgent:
                 aspect for aspect in selected_aspects if aspect not in question_focus
             ]
 
-        readers = [self._reader(doc_id) for doc_id in hashes]
+        if len(hashes) > 1:
+            with ThreadPoolExecutor(max_workers=min(len(hashes), 5)) as pool:
+                readers = list(pool.map(self._reader, hashes))
+        else:
+            readers = [self._reader(doc_id) for doc_id in hashes]
+        boost_keywords = self._question_bonus_keywords(question)
         documents = [
             {
                 "doc_hash": reader.doc_hash,
@@ -438,6 +545,7 @@ class ComparisonAgent:
                     reader,
                     aspect,
                     max_chars_per_section=max_chars_per_section,
+                    boost_keywords=boost_keywords,
                 )
                 counts[cell["status"]] += 1
                 cells.append({"doc_hash": reader.doc_hash, **cell})
@@ -478,7 +586,7 @@ class ComparisonAgent:
         ]
         conflict_aspects = [row["conflict"] for row in rows if row["conflict"]]
 
-        markdown = self._markdown(
+        extractive_markdown = self._markdown(
             documents,
             rows,
             supported_rows,
@@ -488,9 +596,12 @@ class ComparisonAgent:
             question=question,
         )
         total_cells = len(rows) * len(readers)
-        has_evidence = any(cell["status"] != "not_reported" for row in rows for cell in row["cells"])
-        return {
+        has_evidence = any(
+            cell["status"] != "not_reported" for row in rows for cell in row["cells"]
+        )
+        base_result = {
             "agent": "comparison",
+            "synthesis_mode": "extractive",
             "question": question,
             "question_focus_aspects": question_focus,
             "documents": documents,
@@ -503,11 +614,191 @@ class ComparisonAgent:
             "missing_cells": missing_cells,
             "conflict_cells": conflict_cells,
             "conflict_aspects": conflict_aspects,
-            "synthesis_markdown": markdown,
+            "synthesis_markdown": extractive_markdown,
             "status": (
-                "insufficient" if not has_evidence else "partial" if missing_cells or conflict_cells or conflict_aspects else "complete"
+                "insufficient"
+                if not has_evidence
+                else "partial"
+                if missing_cells or conflict_cells or conflict_aspects
+                else "complete"
             ),
         }
+        return base_result, has_evidence
+
+    @staticmethod
+    def _build_evidence_prompt(
+        documents: list[dict[str, Any]],
+        rows: list[dict[str, Any]],
+        *,
+        question: str = "",
+    ) -> str:
+        doc_titles = {doc["doc_hash"]: doc["title"] for doc in documents}
+        blocks = ["# 待对比文献"]
+        for doc in documents:
+            year = f"（{doc['year']}）" if doc.get("year") else ""
+            blocks.append(f"- {doc['doc_hash']} | {doc['title']}{year}")
+        if question:
+            blocks.append(f"\n用户关注问题：{question}")
+
+        for row in rows:
+            blocks.append(f"\n## 维度：{row['label']} ({row['aspect']})")
+            for cell in row["cells"]:
+                doc_hash = cell["doc_hash"]
+                title = doc_titles.get(doc_hash, doc_hash)
+                if cell["status"] == "not_reported":
+                    blocks.append(f"- {doc_hash} ({title}): not_reported")
+                    continue
+                snippets = [
+                    f"{item.get('text', '')[:260]}（{item.get('section_title', '')} p.{item.get('page_start', '?')}）"
+                    for item in (cell.get("evidence") or [])[:3]
+                ]
+                blocks.append(
+                    f"- {doc_hash} ({title}) [{cell['status']}]: " + " | ".join(snippets)
+                )
+        return "\n".join(blocks)
+
+    def run(
+        self,
+        doc_ids: list[str],
+        *,
+        aspects: list[str] | None = None,
+        question: str = "",
+        max_chars_per_section: int = 2400,
+    ) -> dict[str, Any]:
+        result, has_evidence = self._extract_matrix(
+            doc_ids,
+            aspects=aspects,
+            question=question,
+            max_chars_per_section=max_chars_per_section,
+        )
+        if self.llm is not None and has_evidence:
+            llm_markdown = self._synthesize_with_llm(
+                result["documents"], result["rows"], question=question
+            )
+            if llm_markdown:
+                result["synthesis_markdown"] = llm_markdown
+                result["synthesis_mode"] = "llm"
+        return result
+
+    def stream_run(
+        self,
+        doc_ids: list[str],
+        *,
+        aspects: list[str] | None = None,
+        question: str = "",
+        max_chars_per_section: int = 2400,
+    ) -> Iterator[dict[str, Any]]:
+        """流式对比：先秒出确定性六维证据矩阵，再流式输出基于原文证据的 LLM 综合结论。"""
+        base_result, has_evidence = self._extract_matrix(
+            doc_ids,
+            aspects=aspects,
+            question=question,
+            max_chars_per_section=max_chars_per_section,
+        )
+        extractive_markdown = base_result["synthesis_markdown"]
+        use_llm = self.llm is not None and has_evidence
+
+        matrix_payload = dict(base_result)
+        if use_llm:
+            matrix_payload["synthesis_markdown"] = ""
+            matrix_payload["synthesis_mode"] = "llm"
+        yield {"type": "matrix", "data": matrix_payload}
+
+        if not use_llm:
+            yield {
+                "type": "done",
+                "synthesis_mode": "extractive",
+                "synthesis_markdown": extractive_markdown,
+            }
+            return
+
+        prompt_text = self._build_evidence_prompt(
+            base_result["documents"], base_result["rows"], question=question
+        )
+        messages = [
+            SystemMessage(content=COMPARISON_STREAM_SYSTEM_PROMPT),
+            HumanMessage(content=prompt_text),
+        ]
+        chunks: list[str] = []
+        try:
+            if hasattr(self.llm, "stream"):
+                for part in self.llm.stream(messages):
+                    piece = _message_text(part)
+                    if piece:
+                        chunks.append(piece)
+                        yield {"type": "delta", "content": piece}
+            else:
+                response = self.llm.invoke(messages)
+                piece = _message_text(response)
+                if piece:
+                    chunks.append(piece)
+                    yield {"type": "delta", "content": piece}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"对比 Agent 流式综合失败，回退确定性抽取模式：{exc}")
+            chunks.clear()
+
+        full_text = "".join(chunks).strip()
+        if not full_text:
+            yield {
+                "type": "done",
+                "synthesis_mode": "extractive",
+                "synthesis_markdown": extractive_markdown,
+            }
+            return
+
+        footer = "\n\n---\n以上对比结论严格基于已索引章节与表格中的原文证据归纳，未报告维度已显式标注。"
+        yield {"type": "delta", "content": footer}
+        yield {
+            "type": "done",
+            "synthesis_mode": "llm",
+            "synthesis_markdown": full_text + footer,
+        }
+
+    def _synthesize_with_llm(
+        self,
+        documents: list[dict[str, Any]],
+        rows: list[dict[str, Any]],
+        *,
+        question: str = "",
+    ) -> str:
+        """基于已抽取的真实原文证据调用 LLM 生成中文单元格要点与横向深度综合结论；失败时静默回退抽取式。"""
+        prompt_text = self._build_evidence_prompt(documents, rows, question=question)
+        try:
+            response = self.llm.invoke(
+                [
+                    SystemMessage(content=COMPARISON_LLM_SYSTEM_PROMPT),
+                    HumanMessage(content=prompt_text),
+                ]
+            )
+            data = _parse_json_object(_message_text(response))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"对比 Agent LLM 综合失败，回退确定性抽取模式：{exc}")
+            return ""
+        if not isinstance(data, dict):
+            return ""
+
+        cell_summaries = data.get("cell_summaries")
+        if isinstance(cell_summaries, dict):
+            for row in rows:
+                aspect_map = cell_summaries.get(row["aspect"])
+                if not isinstance(aspect_map, dict):
+                    continue
+                for cell in row["cells"]:
+                    # 绝不给 not_reported 单元格填充模型生成的摘要
+                    if cell["status"] == "not_reported":
+                        continue
+                    summary_text = _clean_text(aspect_map.get(cell["doc_hash"]))[:260]
+                    if summary_text:
+                        cell["summary"] = summary_text
+
+        synthesis = str(data.get("synthesis_markdown") or "").strip()
+        if not synthesis:
+            return ""
+        header = ["# 多文献深度对比", ""]
+        if question:
+            header.extend([f"> 本次关注：{question}", ""])
+        footer = "\n\n---\n以上对比结论严格基于已索引章节与表格中的原文证据归纳，未报告维度已显式标注。"
+        return "\n".join(header) + synthesis + footer
 
     @staticmethod
     def _markdown(
