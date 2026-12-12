@@ -24,6 +24,7 @@ from typing import Any
 from fastapi import HTTPException
 from loguru import logger
 
+from app.core.db_utils import normalize_tags
 from app.core.rag_defaults import DEFAULT_RERANK_MODEL_NAME, EMBEDDING_MODEL_NAME
 from app.services.kb_constants import (  # noqa: F401 - 转发导出，旧导入路径保持可用
     LLM_TAG_SYSTEM_PROMPT as LLM_TAG_SYSTEM_PROMPT,
@@ -244,27 +245,49 @@ class KbService(KbListingMixin, KbMaintenanceMixin, KbIndexHealthMixin, KbEnrich
 
     @staticmethod
     def _normalize_tags(tags: Iterable[Any]) -> list[str]:
-        normalized: list[str] = []
-        seen = set()
-        for raw in tags or []:
-            if isinstance(raw, str):
-                candidates = re.split(r"[,，;；\s]+", raw)
-            else:
-                candidates = [str(raw)]
-            for candidate in candidates:
-                tag = candidate.strip()
-                if not tag:
-                    continue
-                tag = tag[:MAX_TAG_LENGTH]
-                key = tag.lower()
-                if key in seen:
-                    continue
-                seen.add(key)
-                normalized.append(tag)
-                if len(normalized) >= MAX_TAGS:
-                    return normalized
-        return normalized
+        return normalize_tags(tags, max_tags=MAX_TAGS, max_length=MAX_TAG_LENGTH, split_whitespace=True)
 
     def invalidate_storage_cache(self) -> None:
         """语料目录变化后主动失效目录大小缓存。"""
         self._size_cache.clear()
+
+    def export_bibtex(self, model, doc_hashes: list[str] | None = None) -> tuple[str, int]:
+        """导出知识库文献的标准 BibTeX 条目，供 LaTeX 写作或外部 Agent 引用。"""
+        listing = self.list_documents(model, page=1, page_size=500)
+        items = listing.get("items") or []
+        wanted = {str(h).strip().lower() for h in (doc_hashes or []) if str(h).strip()}
+        entries: list[str] = []
+        used_keys: set[str] = set()
+        for doc in items:
+            doc_hash = str(doc.get("doc_hash") or "").strip().lower()
+            if wanted and doc_hash not in wanted:
+                continue
+            title = str(doc.get("title") or doc.get("file_name") or "Untitled").strip()
+            authors = str(doc.get("authors") or "").strip()
+            year = str(doc.get("year") or "n.d.").strip()
+            venue = str(doc.get("venue") or "").strip()
+
+            first_author = re.split(r"[,;]| and ", authors)[0].strip() if authors else "paper"
+            surname = re.sub(r"[^A-Za-z0-9]", "", first_author.split()[-1] if first_author.split() else "paper").lower() or "paper"
+            title_word = next((w.lower() for w in re.findall(r"[A-Za-z]{3,}", title)), "work")
+            base_key = f"{surname}{year if year.isdigit() else ''}{title_word}"
+            cite_key = base_key
+            suffix = 2
+            while cite_key in used_keys:
+                cite_key = f"{base_key}_{suffix}"
+                suffix += 1
+            used_keys.add(cite_key)
+
+            entry_type = "inproceedings" if any(k in venue.lower() for k in ("conf", "proc", "neurips", "icml", "iclr", "cvpr", "acl", "emnlp", "aaai", "sigir", "kdd")) else "article"
+            fields = [f"  title = {{{title}}}"]
+            if authors:
+                fields.append(f"  author = {{{authors}}}")
+            if year.isdigit():
+                fields.append(f"  year = {{{year}}}")
+            if venue:
+                venue_field = "booktitle" if entry_type == "inproceedings" else "journal"
+                fields.append(f"  {venue_field} = {{{venue}}}")
+            if doc_hash:
+                fields.append(f"  note = {{chatsr_doc_hash:{doc_hash}}}")
+            entries.append(f"@{entry_type}{{{cite_key},\n" + ",\n".join(fields) + "\n}")
+        return "\n\n".join(entries), len(entries)

@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 import threading
 import time
 from contextlib import contextmanager
@@ -15,6 +14,8 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
+
+from app.core.db_utils import open_sqlite
 
 
 class KbMetadataStore:
@@ -37,11 +38,8 @@ class KbMetadataStore:
 
     @contextmanager
     def _connect(self):
-        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn = open_sqlite(self.db_path)
         try:
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
             yield conn
         finally:
             conn.close()

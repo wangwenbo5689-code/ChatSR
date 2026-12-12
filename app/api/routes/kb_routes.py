@@ -61,6 +61,18 @@ def kb_tags(request: Request):
     )
 
 
+@router.get("/bibtex")
+def kb_bibtex(request: Request, doc_hashes: str = ""):
+    context = get_app_context(request)
+    hashes = [h.strip() for h in (doc_hashes or "").split(",") if h.strip()]
+
+    def _export():
+        bibtex, count = context.kb_service.export_bibtex(context.model, hashes or None)
+        return {"bibtex": bibtex, "count": count}
+
+    return run_action(_export, "导出 BibTeX 失败")
+
+
 @router.get("/figures/{doc_hash}/{filename}")
 def kb_figure(request: Request, doc_hash: str, filename: str):
     """访问被索引文献的内嵌图片（检索结果附带展示）。"""
