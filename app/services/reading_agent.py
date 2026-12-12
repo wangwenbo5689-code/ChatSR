@@ -23,6 +23,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
 from app.core.section_filters import normalize_section_title
+from app.core.skill_registry import append_skill_prompt
 
 MAX_SECTION_CHARS = 4000
 MAX_SECTION_FOR_RUN = 2400
@@ -1035,6 +1036,7 @@ class ReadingAgent:
         focus: str = "",
         max_sections: int = 8,
         max_chars_per_section: int = MAX_SECTION_FOR_RUN,
+        skill_prompt: str | None = None,
     ) -> dict[str, Any]:
         reader = self._reader(doc_id)
         outline = reader.outline()
@@ -1144,7 +1146,7 @@ class ReadingAgent:
         missing = [category for category, count in coverage.items() if count == 0]
         status = "complete" if not missing else "partial" if all_evidence else "insufficient"
         citations = list(dict.fromkeys(item["citation"] for item in all_evidence))
-        summary = self._summarize(reader, notes, focus)
+        summary = self._summarize(reader, notes, focus, skill_prompt=skill_prompt)
 
         return {
             "agent": "reading",
@@ -1185,6 +1187,7 @@ class ReadingAgent:
         notes: dict[str, list[dict[str, Any]]],
         focus: str,
         required: Iterable[str] | None = None,
+        skill_prompt: str | None = None,
     ) -> dict[str, Any]:
         """用已抽到的证据句做分模块归纳；失败时返回空，前端回退到原文清单。
 
@@ -1232,10 +1235,11 @@ class ReadingAgent:
                     f"（{item['section_number']} {item['section_title']}，第 {item['page_start']} 页）"
                 )
 
+        sys_prompt = append_skill_prompt(SUMMARY_SYSTEM_PROMPT, skill_prompt)
         try:
             response = self.llm.invoke(
                 [
-                    SystemMessage(content=SUMMARY_SYSTEM_PROMPT),
+                    SystemMessage(content=sys_prompt),
                     HumanMessage(content="\n".join(blocks)),
                 ]
             )

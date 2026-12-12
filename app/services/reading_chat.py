@@ -160,6 +160,130 @@ def build_reading_answer(
     return markdown, sources, images
 
 
+def build_reading_trajectory(result: dict[str, Any]) -> list[dict[str, Any]]:
+    """把精读 Agent 的 trace 转换成前端「思考与取证轨迹」结构化步骤列表。"""
+    raw_trace = result.get("trace") or []
+    steps: list[dict[str, Any]] = []
+    for item in raw_trace:
+        if not isinstance(item, dict):
+            continue
+        action = str(item.get("action") or "").strip()
+        if action == "prefill":
+            secs = item.get("sections") or []
+            steps.append(
+                {
+                    "kind": "prefill",
+                    "label": "预读论文骨架",
+                    "detail": f"已预读 {len(secs)} 个核心章节（摘要 / 引言 / 结论）",
+                    "status": "ok",
+                }
+            )
+        elif action == "memory_seed":
+            secs = item.get("sections") or []
+            steps.append(
+                {
+                    "kind": "memory",
+                    "label": "复用阅读记忆",
+                    "detail": f"沿用此前精读的 {len(secs)} 节摘录，聚焦未读缺口",
+                    "status": "ok",
+                }
+            )
+        elif action == "tool":
+            tool = str(item.get("tool") or "tool")
+            tool_label = {
+                "list_sections": "查看目录",
+                "read_section": "精读章节",
+                "read_sections_batch": "批量精读",
+                "search": "原文检索",
+                "search_and_read": "检索并精读",
+                "semantic_search": "语义检索",
+                "list_elements": "查看图表清单",
+                "read_table": "读取表格",
+            }.get(tool, tool)
+            why = str(item.get("why") or "").strip()
+            chars = int(item.get("chars") or 0)
+            args = item.get("args") or {}
+            raw_sids = args.get("section_ids")
+            sids_text = (
+                ", ".join(str(x) for x in raw_sids)
+                if isinstance(raw_sids, list)
+                else str(raw_sids or "")
+            )
+            target = (
+                args.get("section_id")
+                or sids_text
+                or args.get("keyword")
+                or args.get("element_id")
+                or ""
+            )
+            detail_parts = [part for part in (why, f"目标：{target}" if target else "", f"{chars} 字" if chars else "") if part]
+            steps.append(
+                {
+                    "kind": "tool",
+                    "label": f"第 {item.get('step', '?')} 步 · {tool_label}",
+                    "detail": " · ".join(detail_parts) or "执行取证调用",
+                    "status": "ok",
+                }
+            )
+        elif action == "invalid_output":
+            steps.append(
+                {
+                    "kind": "gate",
+                    "label": f"第 {item.get('step', '?')} 步输出格式异常",
+                    "detail": "非合法 JSON 格式，已退回重试",
+                    "status": "warn",
+                }
+            )
+        elif action == "final":
+            steps.append(
+                {
+                    "kind": "verify",
+                    "label": f"第 {item.get('step', '?')} 步提交精读结论",
+                    "detail": "取证完成，进入引文逐字核验与模块归纳",
+                    "status": "ok",
+                }
+            )
+        elif action == "reject_final":
+            steps.append(
+                {
+                    "kind": "gate",
+                    "label": f"第 {item.get('step', '?')} 步质量闸门拦截",
+                    "detail": str(item.get("reason") or "补充取证后重试"),
+                    "status": "warn",
+                }
+            )
+        elif action == "verify_quotes":
+            verified = int(item.get("verified") or 0)
+            unverified = int(item.get("unverified") or 0)
+            steps.append(
+                {
+                    "kind": "verify",
+                    "label": "引文逐字核验",
+                    "detail": f"通过 {verified} 条" + (f"，过滤未核验 {unverified} 条" if unverified else ""),
+                    "status": "ok" if verified else "warn",
+                }
+            )
+        elif action == "read_section":
+            steps.append(
+                {
+                    "kind": "tool",
+                    "label": f"快速读取 {item.get('section_title') or ''}",
+                    "detail": f"抽取 {item.get('snippets', 0)} 条关键摘录",
+                    "status": "ok",
+                }
+            )
+        elif action == "get_outline":
+            steps.append(
+                {
+                    "kind": "outline",
+                    "label": "扫描论文结构",
+                    "detail": f"共 {item.get('sections', 0)} 节 · {item.get('tables', 0)} 表 · {item.get('images', 0)} 图",
+                    "status": "ok",
+                }
+            )
+    return steps
+
+
 def chunk_markdown(text: str, size: int = 120) -> list[str]:
     """按段落切块，让前端逐段渲染而不是一次性吐出。"""
     chunks: list[str] = []

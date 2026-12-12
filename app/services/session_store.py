@@ -6,6 +6,7 @@ import uuid
 
 from loguru import logger
 
+from app.core.db_utils import open_sqlite
 from app.core.session_memory import normalize_session_memory
 
 
@@ -45,12 +46,7 @@ class SessionStore:
         self._init_db()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.path, timeout=30.0)
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("PRAGMA foreign_keys=ON")
-        conn.row_factory = sqlite3.Row
-        return conn
+        return open_sqlite(self.path, foreign_keys=True)
 
     def _init_db(self):
         with self._db_lock:
@@ -99,6 +95,12 @@ class SessionStore:
                     assistant["images"] = meta["images"]
                 if isinstance(meta.get("comparison"), dict) and meta["comparison"]:
                     assistant["comparison"] = meta["comparison"]
+                if isinstance(meta.get("trajectory"), list) and meta["trajectory"]:
+                    assistant["trajectory"] = meta["trajectory"]
+                if isinstance(meta.get("mode_id"), str) and meta["mode_id"]:
+                    assistant["mode_id"] = meta["mode_id"]
+                if isinstance(meta.get("skill_id"), str) and meta["skill_id"]:
+                    assistant["skill_id"] = meta["skill_id"]
             messages.append(assistant)
         return messages
 
@@ -365,6 +367,9 @@ class SessionStore:
         images=None,
         memory=None,
         comparison=None,
+        trajectory=None,
+        mode_id: str | None = None,
+        skill_id: str | None = None,
     ) -> list[list[str]]:
         session = self.ensure_session(sessions, session_id)
         final_history = session.get("history", []) + [[message, answer]]
@@ -386,6 +391,12 @@ class SessionStore:
         }
         if isinstance(comparison, dict) and comparison:
             turn_entry["comparison"] = comparison
+        if isinstance(trajectory, list) and trajectory:
+            turn_entry["trajectory"] = trajectory
+        if isinstance(mode_id, str) and mode_id.strip():
+            turn_entry["mode_id"] = mode_id.strip()
+        if isinstance(skill_id, str) and skill_id.strip():
+            turn_entry["skill_id"] = skill_id.strip()
         turns.append(turn_entry)
         if isinstance(memory, dict):
             meta["memory"] = normalize_session_memory(memory)

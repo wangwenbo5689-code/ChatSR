@@ -146,7 +146,9 @@ class DirectGenerationTests(unittest.TestCase):
         rag._retrieval_service.build_prompt_and_references.assert_not_called()
         kwargs = gen.stream_generate_answer.call_args.kwargs
         self.assertIn("没有调用知识库检索", kwargs["system_prompt"])
-        self.assertEqual(kwargs["history"][-1][0], "问题")
+        self.assertNotIn("【会话记忆】", kwargs["system_prompt"])
+        self.assertIn("【会话记忆】研究主题：测试", kwargs["history"][-1][0])
+        self.assertTrue(kwargs["history"][-1][0].endswith("问题：\n问题"))
 
 
 class RetrievalGateTests(unittest.TestCase):

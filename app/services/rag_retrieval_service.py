@@ -12,6 +12,7 @@ from app.core.rag_defaults import (
     DEFAULT_ELEMENT_CANDIDATE_POOL_SIZE,
 )
 from app.core.rag_hash_utils import file_md5_hex_32
+from app.core.rag_prompts import PROMPT_TEMPLATE, RAG_USER_CONTEXT_TEMPLATE
 from app.core.retrieval_strategies import get_strategy
 from app.core.section_filters import (
     is_experiment_section_metadata,
@@ -52,7 +53,6 @@ class RagRetrievalService(RagQueryExpansionMixin):
         self.rag = rag
         self.strategy = getattr(rag, "retrieval_strategy", {}) or {}
         self._orchestrator = None
-        self.last_evidence_report: dict[str, Any] = {}
         self.last_reference_meta_by_index: dict[int, dict[str, Any]] = {}
 
     def _get_strategy_number(self, key: str, default: float) -> float:
@@ -120,8 +120,13 @@ class RagRetrievalService(RagQueryExpansionMixin):
             formatted_references = list(attachment_context.get("references") or [])
             context_str = "\n".join(formatted_references)
             images: list[dict[str, Any]] = []
+            tpl = (
+                RAG_USER_CONTEXT_TEMPLATE
+                if self.rag.prompt_template == PROMPT_TEMPLATE
+                else self.rag.prompt_template
+            )
             return (
-                self.rag.prompt_template.format(
+                tpl.format(
                     context_str=context_str,
                     query_str=query,
                     memory_block=memory_block,
@@ -157,8 +162,13 @@ class RagRetrievalService(RagQueryExpansionMixin):
             context_str = ""
             formatted_references = []
         images = self._collect_reference_images(reference_data)
+        tpl = (
+            RAG_USER_CONTEXT_TEMPLATE
+            if self.rag.prompt_template == PROMPT_TEMPLATE
+            else self.rag.prompt_template
+        )
         return (
-            self.rag.prompt_template.format(
+            tpl.format(
                 context_str=context_str,
                 query_str=query,
                 memory_block=memory_block,
@@ -802,7 +812,19 @@ class RagRetrievalService(RagQueryExpansionMixin):
             missing_slots=result.get("missing_slots") or [],
             abstained=bool(result.get("abstained")),
         )
-        self.last_evidence_report = result.get("evidence_report") or {}
+        trail = {
+            "intent": result.get("intent") or classified_intent,
+            "strategy_id": result.get("strategy_id") or "",
+            "retries": int(result.get("retries") or 0),
+            "sufficiency": round(float(result.get("sufficiency") or 0.0), 2),
+            "evidence_sufficient": bool(result.get("evidence_sufficient")),
+            "missing_slots": list(result.get("missing_slots") or []),
+            "reference_count": len(result.get("references") or []),
+            "abstained": bool(result.get("abstained")),
+            "sub_queries": list(sub_queries or []),
+        }
+        if isinstance(trace_ctx, dict):
+            trace_ctx["retrieval_trail"] = trail
         if result.get("abstained"):
             return []
         return list(result.get("references") or [])
@@ -866,7 +888,7 @@ class RagRetrievalService(RagQueryExpansionMixin):
         if references is not None:
             return references
 
-        return self._run_legacy_pipeline(
+        refs = self._run_legacy_pipeline(
             query=query,
             classified_intent=classified_intent,
             selected_count=selected_count,
@@ -876,6 +898,20 @@ class RagRetrievalService(RagQueryExpansionMixin):
             sub_queries=planned_sub_queries,
             trace_ctx=trace_ctx,
         )
+        fallback_trail = {
+            "intent": classified_intent,
+            "strategy_id": "hybrid_fallback",
+            "retries": 0,
+            "sufficiency": 1.0 if refs else 0.0,
+            "evidence_sufficient": bool(refs),
+            "missing_slots": [],
+            "reference_count": len(refs or []),
+            "abstained": not bool(refs),
+            "sub_queries": list(planned_sub_queries or []),
+        }
+        if isinstance(trace_ctx, dict):
+            trace_ctx["retrieval_trail"] = fallback_trail
+        return refs
 
     def _run_legacy_pipeline(
         self,

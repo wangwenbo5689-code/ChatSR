@@ -387,7 +387,7 @@ class RagQueryExpander:
         parsed = self._parse_plan_payload(raw, query, enabled=enabled)
         if parsed:
             logger.info(
-                f"查询规划完成: intent={parsed['intent']} queries={parsed['queries']}"
+                f"查询规划完成: use_kb={parsed.get('use_kb', True)} intent={parsed['intent']} queries={parsed['queries']}"
             )
             return parsed
 
@@ -395,6 +395,33 @@ class RagQueryExpander:
         err = IntentClassificationError("查询规划失败：模型未返回有效 JSON")
         err.detail = str(raw or "")[:DEFAULT_INTENT_ERROR_DETAIL_MAX_LENGTH]
         raise err
+
+    def plan_and_gate(
+        self,
+        query: str,
+        *,
+        enabled: bool = True,
+        history: list[list[str]] | None = None,
+        history_summary: str | None = None,
+        memory_block: str = "",
+        use_history: bool = True,
+        has_explicit_scope: bool = False,
+    ) -> dict:
+        """单次 LLM 调用同时完成“是否需要检索知识库 + 意图路由 + 子查询生成”，降低首字延迟。"""
+        plan = self.plan_query(
+            query,
+            enabled=enabled,
+            history=history,
+            history_summary=history_summary,
+            memory_block=memory_block,
+            use_history=use_history,
+        )
+        use_kb = True if has_explicit_scope else bool(plan.get("use_kb", True))
+        return {
+            "use_kb": use_kb,
+            "intent": plan["intent"],
+            "queries": plan["queries"],
+        }
 
     def _parse_plan_payload(self, raw: str, query: str, *, enabled: bool) -> dict | None:
         text = str(raw or "").strip()
@@ -413,8 +440,19 @@ class RagQueryExpander:
         intent = str(payload.get("intent") or "").strip().lower()
         if intent not in {"document_overview", "general_overview", "fact_qa"}:
             return None
+        raw_use_kb = payload.get("use_kb", True)
+        if isinstance(raw_use_kb, bool):
+            use_kb = raw_use_kb
+        else:
+            use_kb = str(raw_use_kb or "").strip().lower() not in {
+                "false",
+                "no",
+                "0",
+                "否",
+                "不检索",
+            }
         if intent == "document_overview" or not enabled:
-            return {"intent": intent, "queries": [query]}
+            return {"use_kb": use_kb, "intent": intent, "queries": [query]}
 
         raw_queries = payload.get("queries") or payload.get("sub_queries") or []
         if not isinstance(raw_queries, list):
@@ -433,4 +471,4 @@ class RagQueryExpander:
             queries.append(cleaned[:DEFAULT_QUERY_CANDIDATE_MAX_LENGTH])
             if len(queries) >= self.MAX_SUB_QUERIES:
                 break
-        return {"intent": intent, "queries": queries or [query]}
+        return {"use_kb": use_kb, "intent": intent, "queries": queries or [query]}

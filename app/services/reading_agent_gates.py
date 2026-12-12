@@ -173,7 +173,7 @@ def _target_asks_for_formula(question: str, target_number: str, section_target_c
 def requested_targets(question: str, reader: DocumentReader) -> list[dict[str, Any]]:
     """解析用户点名的内容：带编号的小节（3.4 / 第 III 节）与附录，映射到索引里的章节。
 
-    闸门、状态卡、归纳约束共用这一份解析，避免三处各写一套正则。
+    闸门、预读/增量提醒、归纳约束共用这一份解析，避免三处各写一套正则。
     """
     text = str(question or "")
     numbers = list(dict.fromkeys(re.findall(r"\b\d{1,2}(?:\.\d{1,2})+\b", text)))[:5]
@@ -364,14 +364,14 @@ def final_feedback(
             "quote",
             "引文在原文里一条都定位不到；quote.text 必须是章节正文中的完整原句，"
             "不能填章节标题、中文概括或自己改写的句子。"
-            f"例如 {bad_quotes[:1]}。请从状态卡原文摘录里逐字复制后再提交。",
+            f"例如 {bad_quotes[:1]}。请从已下发的原文摘录里逐字复制后再提交。",
         )
     if bad_quotes and locatable * 2 < total_quotes:
         return (
             "quote",
             "以下引文无法在原文定位："
             + "；".join(bad_quotes[:3])
-            + "。这些句子原文里没有，不要重读章节；请从状态卡的原文摘录或工具返回的原文里"
+            + "。这些句子原文里没有，不要重读章节；请从已下发的原文摘录或工具返回的原文里"
             "逐字复制原句（表格行可整行复制）替换它们。",
         )
     logger.debug(f"final 质量校验：section_ids={sorted(section_ids)} bad={bad_quotes[:3]}")
@@ -392,14 +392,14 @@ def final_feedback(
                     "quote",
                     f"你为 {group['label']}（{display}）提交了引文，但它在原文里定位不到："
                     + "；".join(failed[:2])
-                    + "。不需要重读这一节：直接从状态卡里该节的原文摘录逐字复制一条"
+                    + "。不需要重读这一节：直接从已下发的该节原文摘录逐字复制一条"
                     "能支撑结论的句子替换它。",
                 )
             if any(session.is_read(section["section_id"]) for section in targets):
                 return (
                     "requested",
                     f"用户点名要 {group['label']}，你已经读过 {display}，"
-                    "但 final 里一条它的引文都没有。请从状态卡该节的原文摘录里复制一条"
+                    "但 final 里一条它的引文都没有。请从已下发的该节原文摘录里复制一条"
                     "能支撑公式/实验的句子，补进对应模块。",
                 )
             return (

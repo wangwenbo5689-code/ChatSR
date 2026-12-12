@@ -54,17 +54,19 @@ DEFAULT_CHUNK_OVERLAP = 48
 MIN_CHUNK_SIZE = 64
 DEFAULT_TEXT_ENCODER_MAX_LENGTH = 512
 
-DEFAULT_MAX_NEW_TOKENS = 2048
+DEFAULT_MAX_NEW_TOKENS = 4096
 MIN_MAX_NEW_TOKENS = 64
-MAX_MAX_NEW_TOKENS = 4096
-DEFAULT_CONTEXT_LEN = 10240
+MAX_MAX_NEW_TOKENS = 8192
+DEFAULT_CONTEXT_LEN = 32768
 MIN_CONTEXT_LEN = 1024
-MAX_CONTEXT_LEN = 32768
+MAX_CONTEXT_LEN = 65536
 DEFAULT_TEMPERATURE = 0.3
+DEFAULT_FACTUAL_TEMPERATURE = 0.1
+DEFAULT_CREATIVE_TEMPERATURE = 0.4
 MIN_TEMPERATURE = 0.0
 MAX_TEMPERATURE = 1.0
 
-DEFAULT_SUMMARY_MAX_NEW_TOKENS = 256
+DEFAULT_SUMMARY_MAX_NEW_TOKENS = 600
 DEFAULT_SUMMARY_TEMPERATURE = DEFAULT_TEMPERATURE
 DEFAULT_QUERY_OPTIMIZATION_MAX_NEW_TOKENS = 120
 DEFAULT_QUERY_EXPANSION_MAX_NEW_TOKENS = 200
@@ -110,7 +112,9 @@ DEFAULT_RETRIEVAL_STRATEGY: dict[str, Any] = {
     "cross_query_rrf_scale": DEFAULT_CROSS_QUERY_RRF_SCALE,
     "dynamic_selection": {
         "fact_qa": {"keep_ratio": 0.6, "min_keep": 2, "max_keep": 6},
-        "general_overview": {"keep_ratio": 0.65, "min_keep": 2, "max_keep": 6},
+        "general_overview": {"keep_ratio": 0.7, "min_keep": 4, "max_keep": 12},
+        "survey_lineage": {"keep_ratio": 0.75, "min_keep": 4, "max_keep": 14},
+        "gap_analysis": {"keep_ratio": 0.7, "min_keep": 3, "max_keep": 10},
     },
 }
 

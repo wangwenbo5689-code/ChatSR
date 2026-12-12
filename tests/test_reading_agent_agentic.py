@@ -263,29 +263,17 @@ class AgenticReadingTests(unittest.TestCase):
         self.assertEqual(len(invalid), 1)
         self.assertEqual(result["evidence_count"], 1)
 
-    def test_state_card_contains_section_digest_and_ref_gap(self):
+    def test_step_delta_contains_unread_ref_gap_and_quotes(self):
         reader = DocumentReader(self.retriever, DOC_A)
         session = _ReadingSession(reader, char_budget=30000, max_steps=5)
         session.question = "重点看方法"
         session.read_section("s_method")
         session.ref_index["eq"]["12"] = {"s_exp"}
         session.refs_seen["eq"].add("12")
-        card = session.state_card(
-            question=session.question,
-            steps_left=4,
-            doc_meta={
-                "title": reader.title,
-                "year": reader.year,
-                "section_count": 5,
-                "chunk_count": 10,
-                "table_count": 1,
-                "image_count": 1,
-            },
-        )
-        self.assertIn("已读章节速览", card)
-        self.assertIn("selective state-space encoder", card)
-        self.assertIn("Eq.12", card)
-        self.assertIn("未读", card)
+        delta = session.step_delta(question=session.question, steps_left=4)
+        self.assertIn("新增可引用摘录编号", delta)
+        self.assertIn("Eq.12", delta)
+        self.assertIn("未读", delta)
 
     def test_final_claim_with_unread_equation_is_rejected(self):
         reader = DocumentReader(self.retriever, DOC_A)
@@ -643,20 +631,7 @@ class ShortIdTests(unittest.TestCase):
         result = session.read_section("s3")
         self.assertTrue(result.startswith("[s3 3"))
         self.assertIn("s_method", session.ledger)
-        self.assertIn(
-            "[s3#1]",
-            session.state_card(
-                question="",
-                steps_left=3,
-                doc_meta={
-                    "title": "T",
-                    "section_count": 4,
-                    "chunk_count": 4,
-                    "table_count": 0,
-                    "image_count": 0,
-                },
-            ),
-        )
+        self.assertIn("[s3#1]", session.step_delta(question="", steps_left=3))
         self.assertIsNone(session.resolve_quote_ref("s99#1"))
 
 
@@ -698,9 +673,7 @@ class ReadingMemoryTests(unittest.TestCase):
         self.assertTrue(follow.is_read("s_method"))
         self.assertNotIn("s_method", follow.ledger)
         self.assertIsNotNone(follow.resolve_quote_ref("s3#1"))
-        self.assertIn(
-            "[s3#1]", follow.state_card(question="", steps_left=3, doc_meta=self.DOC_META)
-        )
+        self.assertIn("[s3#1]", follow.bootstrap_prompt(question="", doc_meta=self.DOC_META))
 
         numbered = FakeRetriever(build_numbered_document())
         reader_d = DocumentReader(numbered, DOC_D)

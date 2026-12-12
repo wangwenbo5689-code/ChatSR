@@ -4,7 +4,7 @@
 
 1. 不再按章节角色标签挑选 Method / Experiments，而是把「列章节、读章节、检索原句、
    读表格」交给模型自己按需调用；
-2. 每轮上下文只放一张代码重写的状态卡（已读章节、字符预算、剩余步数），
+2. 初始前缀只发送一次静态论文目录与预读摘录，每轮工具调用与返回采用追加式多轮消息，
    章节原文存在外部事实库里，模型要细节就用 offset 续读，避免上下文被原文堆满；
 3. 提交结论时要求每条论断附带逐字引文与 section_id，代码校验引文确实出现在原文中
    才编号 `E#`；对不上的整条丢弃，并记入 trace 的 `unverified` 计数。
@@ -20,9 +20,10 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from loguru import logger
 
+from app.core.llm_factory import bind_llm_temperature
 from app.services.reading_agent import (
     DocumentReader,
     ReadingAgent,
@@ -80,9 +81,6 @@ from app.services.reading_agent_prompts import (  # noqa: F401 - 转发导出，
     SYSTEM_PROMPT,
 )
 from app.services.reading_agent_prompts import (
-    STATE_TEMPLATE as STATE_TEMPLATE,
-)
-from app.services.reading_agent_prompts import (
     TOOL_GUIDE as TOOL_GUIDE,
 )
 from app.services.reading_agent_session import _ReadingSession
@@ -132,6 +130,11 @@ class AgenticReadingAgent:
         self.on_progress = on_progress
         # 同一文献换问题再问时，是否带入此前精读抽到的摘录。
         self.reuse_memory = reuse_memory
+        self._active_skill_prompt: str | None = None
+
+    def _bound_llm(self):
+        """工具循环与引文核验使用低温（0.1），降低 JSON 漂移与改写幻觉。"""
+        return bind_llm_temperature(self.llm, 0.1)
 
     # ---- 主循环 --------------------------------------------------------
     def run(
@@ -142,9 +145,11 @@ class AgenticReadingAgent:
         question: str = "",
         max_chars_per_section: int = 2400,
         mode: str = "tool",
+        skill_prompt: str | None = None,
     ) -> dict[str, Any]:
         if self.llm is None:
             raise ValueError("模型未就绪，无法运行工具循环精读")
+        self._active_skill_prompt = skill_prompt
         reader = DocumentReader(self.retriever, doc_id)
         session = _ReadingSession(reader, char_budget=MAX_CHARS, max_steps=self.max_steps)
         art = reader.read_table_or_figure(max_items=4)
@@ -199,22 +204,31 @@ class AgenticReadingAgent:
         soft_cap = self.max_steps
         llm_errors = 0
         fatal_error: str | None = None
+        # 严格保持前缀字节级稳定：SystemMessage + 静态论文目录/预读摘录作为固定前缀，
+        # 每轮仅追加 AIMessage(raw) + HumanMessage(delta)，最大化 KV Prefix Cache 命中率。
+        messages: list[BaseMessage] = [
+            SystemMessage(content=SYSTEM_PROMPT),
+            HumanMessage(content=session.bootstrap_prompt(question=intent, doc_meta=doc_meta)),
+        ]
         while True:
             step += 1
             if step > soft_cap:
                 break
             steps_left = soft_cap - step + 1
-            card = session.state_card(question=intent, steps_left=steps_left, doc_meta=doc_meta)
-            if session.chars_read >= session.char_budget:
-                card += "\n注意：读取预算已用尽，本轮必须提交 final。"
-            if steps_left <= 1:
-                card += f"\n注意：本轮只剩 {steps_left} 步，必须立即提交 final，不要再调用工具。"
-            elif steps_left <= 3:
-                card += f"\n注意：只剩 {steps_left} 步，先补最关键的缺口，下一步立即提交 final。"
-            try:
-                response = self.llm.invoke(
-                    [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=card)]
+            pending_quotes: list[str] = []
+            pending_tables: list[str] = []
+            if step > 1:
+                delta, pending_quotes, pending_tables = session.prepare_step_delta(
+                    question=intent, steps_left=steps_left
                 )
+                messages.append(HumanMessage(content=delta))
+                if len(messages) > 24:
+                    tail = messages[-22:]
+                    while tail and not isinstance(tail[0], AIMessage):
+                        tail = tail[1:]
+                    messages = messages[:2] + tail
+            try:
+                response = (self._bound_llm() or self.llm).invoke(messages)
                 raw = _message_text(response)
             except Exception as exc:
                 # 鉴权、余额不足、模型不存在等错误重试无意义，立即中断以便路由快速回退。
@@ -229,16 +243,24 @@ class AgenticReadingAgent:
                     break
                 time.sleep(1.5 * llm_errors)
                 step -= 1
+                if step >= 1 and messages and isinstance(messages[-1], HumanMessage):
+                    messages.pop()
                 continue
-            payload = _parse_json_object(raw)
-            if not isinstance(payload, dict):
-                logger.debug(f"精读第 {step} 步输出无法解析：{raw[:300]}")
-                session.invalid_steps += 1
-                session.last_result = "上一轮输出不是合法 JSON，请严格按协议输出一个 JSON 对象。"
-                session.trace.append({"action": "invalid_output", "step": step})
-                if session.invalid_steps >= 3:
-                    break
-                continue
+            session.commit_reported(pending_quotes, pending_tables)
+            messages.append(AIMessage(content=raw))
+            native_calls = self._extract_native_tool_calls(response)
+            if native_calls is not None:
+                payload = {"tools": native_calls, "why": ""}
+            else:
+                payload = _parse_json_object(raw)
+                if not isinstance(payload, dict):
+                    logger.debug(f"精读第 {step} 步输出无法解析：{raw[:300]}")
+                    session.invalid_steps += 1
+                    session.last_result = "上一轮输出不是合法 JSON，请严格按协议输出一个 JSON 对象。"
+                    session.trace.append({"action": "invalid_output", "step": step})
+                    if session.invalid_steps >= 3:
+                        break
+                    continue
             # 本轮输出为合法 JSON，重置连续格式错误计数。
             session.invalid_steps = 0
 
@@ -313,12 +335,10 @@ class AgenticReadingAgent:
             logger.debug(f"精读第 {step} 步：{'; '.join(names)} why={why}")
             # 一轮多个调用时结果按调用拼接；上限 8000 字，足以放下 4 个 2000 字的读取窗口。
             session.last_result = result[:8000]
-            summary = "；".join(names)[:200]
-            session.recent.append(f"#{step} {summary} → {result.replace(chr(10), ' ')[:120]}")
             if repeated_any:
                 session.invalid_steps = 0
                 session.last_result += (
-                    "\n（重复调用）标注为重复的调用之前已读过，结果为上次内容，原文摘录已在状态卡里；"
+                    "\n（重复调用）标注为重复的调用之前已读过，结果为上次内容，原文摘录已在此前消息中下发；"
                     "请改读未读章节，或立即提交 final。"
                 )
             if session.chars_read >= session.char_budget:
@@ -472,7 +492,13 @@ class AgenticReadingAgent:
             for group in requested_targets(intent, reader)
             for display in [_section_display(group["sections"][0])]
         ]
-        summary = agent._summarize(reader, notes, intent or focus, required=required)
+        summary = agent._summarize(
+            reader,
+            notes,
+            intent or focus,
+            required=required,
+            skill_prompt=self._active_skill_prompt,
+        )
         if summary["status"] != "ok":
             fallback_summaries = self._fallback_claim_summaries(notes)
             if fallback_summaries:
@@ -554,8 +580,6 @@ class AgenticReadingAgent:
         """退回 final：把准确的类别和理由交还给模型，并写入轨迹。"""
         session.final_rejects += 1
         session.last_result = f"结论暂不接受（{GATE_KIND_LABELS.get(kind, kind)}）：{feedback}"
-        if recent:
-            session.recent.append(f"#{step} final 被退回：{feedback[:100]}")
         session.trace.append(
             {"action": "reject_final", "step": step, "kind": kind, "reason": feedback}
         )
@@ -569,6 +593,16 @@ class AgenticReadingAgent:
             section = session._resolve_section(str(args.get("section_id") or "")) or {}
             detail = _section_display(section) if section else str(args.get("section_id") or "")
             text = f"正在精读 {detail}"
+        elif tool == "read_sections_batch":
+            raw_ids = args.get("section_ids")
+            count = len(raw_ids) if isinstance(raw_ids, list) else (1 if raw_ids else 0)
+            text = f"正在批量精读 {count} 个章节"
+        elif tool == "search_and_read":
+            keyword = str(args.get("keyword") or "")[:30]
+            text = f"正在检索并读取 “{keyword}”"
+        elif tool == "semantic_search":
+            query_txt = str(args.get("query") or "")[:30]
+            text = f"正在语义检索 “{query_txt}”"
         elif tool == "read_table":
             text = "正在读取结果表格"
         elif tool == "list_elements":
@@ -630,6 +664,23 @@ class AgenticReadingAgent:
             note["quotes"] = resolved
 
     @staticmethod
+    def _extract_native_tool_calls(response: Any) -> list[dict[str, Any]] | None:
+        """兼容原生 tool_calls 响应格式（LangChain AIMessage.tool_calls），免去 JSON 解析重试。"""
+        raw_calls = getattr(response, "tool_calls", None)
+        if not isinstance(raw_calls, list) or not raw_calls:
+            return None
+        parsed: list[dict[str, Any]] = []
+        for item in raw_calls[:MAX_CALLS_PER_STEP]:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip()
+            if not name:
+                continue
+            args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            parsed.append({"tool": name, "args": args, "why": ""})
+        return parsed or None
+
+    @staticmethod
     def _parse_calls(payload: dict[str, Any]) -> list[dict[str, Any]]:
         """一轮的工具调用列表：优先 ``tools`` 数组，兼容旧的 ``tool``/``args`` 单调用写法。"""
         raw = payload.get("tools")
@@ -664,9 +715,26 @@ class AgenticReadingAgent:
                     offset=int(args.get("offset") or 0),
                     limit=int(args.get("limit") or READ_LIMIT),
                 )
+            if tool == "read_sections_batch":
+                raw_ids = args.get("section_ids") or []
+                return session.read_sections_batch(
+                    [str(item) for item in raw_ids] if isinstance(raw_ids, list) else [],
+                    limit=int(args.get("limit") or 1600),
+                )
             if tool == "search":
                 return session.search(
                     str(args.get("keyword") or ""), limit=int(args.get("limit") or 8)
+                )
+            if tool == "search_and_read":
+                return session.search_and_read(
+                    str(args.get("keyword") or ""),
+                    max_sections=int(args.get("max_sections") or 2),
+                    limit=int(args.get("limit") or 1400),
+                )
+            if tool == "semantic_search":
+                return session.semantic_search(
+                    str(args.get("query") or ""),
+                    limit=int(args.get("limit") or 6),
                 )
             if tool == "list_elements":
                 return session.list_elements()
@@ -676,7 +744,10 @@ class AgenticReadingAgent:
                 )
         except (TypeError, ValueError) as exc:
             return f"工具参数错误：{exc}"
-        return f"错误：未知工具 {tool}。只能使用 list_sections / read_section / search / list_elements / read_table。"
+        return (
+            f"错误：未知工具 {tool}。只能使用 list_sections / read_section / read_sections_batch"
+            " / search / search_and_read / semantic_search / list_elements / read_table。"
+        )
 
     # ---- 引文校验 ------------------------------------------------------
     def _verify_notes(

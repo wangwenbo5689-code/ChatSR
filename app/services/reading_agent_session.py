@@ -1,4 +1,4 @@
-"""精读会话：外部事实库、预算台账、五个工具的实现与每轮状态卡。"""
+"""精读会话：外部事实库、预算台账、七个工具的实现与追加式前缀/增量消息。"""
 
 from __future__ import annotations
 
@@ -16,10 +16,9 @@ from app.services.reading_agent_prompts import (
     READ_LIMIT,
     SKELETON_READ_LIMIT,
     SKELETON_SECTION_KEYS,
-    STATE_TEMPLATE,
 )
 
-# 每节留存在证据库里的原句上限；状态卡按 [s12#n] 编号供模型直接引用。
+# 每节留存在证据库里的原句上限；按 [s12#n] 编号增量下发供模型直接引用。
 BANK_PER_SECTION = 6
 
 
@@ -36,7 +35,6 @@ class _ReadingSession:
         self.last_result = ""
         self.invalid_steps = 0
         self.final_rejects = 0
-        self.recent: list[str] = []
         self.cache: dict[str, str] = {}
         self.evidence_bank: dict[str, list[str]] = {}
         self.table_bank: dict[str, str] = {}
@@ -67,13 +65,15 @@ class _ReadingSession:
         self._element_to_alias = {value: key for key, value in self._alias_to_element.items()}
         # 由阅读记忆带入摘录、本次没有真正读过的章节：可以引用，但不计入已读。
         self.inherited: set[str] = set()
+        self._reported_quotes: set[str] = set()
+        self._reported_tables: set[str] = set()
 
     # ---- 阅读记忆 -------------------------------------------------------
     def seed_memory(self, memory: dict[str, Any] | None) -> list[str]:
         """把同一文献此前精读抽到的摘录灌进会话，返回因此可直接引用的章节编号。
 
         用户这次点名了小节/附录时，只带摘要、引言、结论三节的摘录：点名式追问本来
-        只需读那一节，带入全篇摘录只会把状态卡撑大、把模型带偏。
+        只需读那一节，带入全篇摘录只会把初始前缀撑大、把模型带偏。
         """
         if not isinstance(memory, dict):
             return []
@@ -228,7 +228,14 @@ class _ReadingSession:
         text = section["text"]
         total = len(text)
         offset = max(0, min(int(offset or 0), total))
-        limit = max(200, min(int(limit or READ_LIMIT), 2400))
+        remaining = max(0, self.char_budget - self.chars_read)
+        if remaining <= 0:
+            alias = self.section_alias(section["section_id"])
+            return (
+                f"[{alias}] 本次精读字符预算已用尽（{self.chars_read}/{self.char_budget} 字），"
+                "请基于已读摘录直接提交 final。"
+            )
+        limit = max(1, min(max(200, min(int(limit or READ_LIMIT), 2400)), remaining))
         chunk = text[offset : offset + limit]
         self.chars_read += len(chunk)
         key = section["section_id"]
@@ -245,6 +252,48 @@ class _ReadingSession:
             f" | 本次 {offset}-{offset + len(chunk)} / 共 {total} 字]"
         )
         return f"{header}\n{chunk}"
+
+    def read_sections_batch(self, section_ids: list[str], limit: int = 1600) -> str:
+        """一次批量读取最多 4 个章节的开头正文，减少多轮往返延迟。"""
+        if not isinstance(section_ids, list) or not section_ids:
+            return "错误：section_ids 必须是非空章节编号列表（如 [\"s3\", \"s5\"]）。"
+        per_limit = max(300, min(int(limit or 1600), 2000))
+        blocks: list[str] = []
+        if len(section_ids) > 4:
+            skipped = ", ".join(str(x) for x in section_ids[4:])
+            blocks.append(
+                f"提示：单次最多批量读取 4 个章节，本次已读取前 4 个，其余章节（{skipped}）未读取，请另起一轮。"
+            )
+        for sid in section_ids[:4]:
+            blocks.append(self.read_section(str(sid or ""), offset=0, limit=per_limit))
+            if self.chars_read >= self.char_budget:
+                break
+        return "\n\n".join(blocks)
+
+    def search_and_read(self, keyword: str, max_sections: int = 2, limit: int = 1400) -> str:
+        """检索关键词并直接读取前 max_sections 个未读命中章节，把检索+读取合并为一步。"""
+        keyword = str(keyword or "").strip()
+        if len(keyword) < 2:
+            return "错误：keyword 至少两个字符。"
+        search_out = self.search(keyword, limit=8)
+        cap = max(1, min(int(max_sections or 2), 3))
+        per_limit = max(400, min(int(limit or 1400), 2000))
+        hit_aliases: list[str] = []
+        for match in re.finditer(r"-\s*\[(s\d+)\s*\|", search_out):
+            alias = match.group(1)
+            sec = self._resolve_section(alias)
+            if sec and not self.is_read(sec["section_id"]) and alias not in hit_aliases:
+                hit_aliases.append(alias)
+            if len(hit_aliases) >= cap:
+                break
+        if not hit_aliases:
+            return search_out
+        read_blocks: list[str] = []
+        for alias in hit_aliases:
+            read_blocks.append(self.read_section(alias, offset=0, limit=per_limit))
+            if self.chars_read >= self.char_budget:
+                break
+        return f"{search_out}\n\n[自动读取命中章节]\n" + "\n\n".join(read_blocks)
 
     def _track_refs(self, text: str) -> None:
         refs = _extract_refs(text)
@@ -458,6 +507,45 @@ class _ReadingSession:
             return "当前索引没有表格或配图。"
         return "\n".join(lines)
 
+    def semantic_search(self, query: str, limit: int = 6) -> str:
+        """跨语言/同义词向量语义检索本篇文献的段落与表格，补充字面检索的不足。"""
+        query = str(query or "").strip()
+        if len(query) < 2:
+            return "错误：query 至少两个字符。"
+        cap = max(1, min(int(limit or 6), 12))
+        retrieve_fn = getattr(self.reader.retriever, "retrieve_child_candidates", None)
+        if not callable(retrieve_fn):
+            return self.search(query, limit=cap)
+        try:
+            hits = retrieve_fn(
+                query,
+                topn=cap,
+                allowed_doc_hashes={self.reader.doc_hash},
+            )
+        except Exception:
+            return self.search(query, limit=cap)
+        if not hits:
+            return self.search(query, limit=cap)
+        lines: list[str] = []
+        for item in hits[:cap]:
+            meta = getattr(item, "metadata", None) or {}
+            text = _clean_text(getattr(item, "text", "") or "")
+            if not text:
+                continue
+            sec_id = str(meta.get("section_id") or "")
+            alias = self.section_alias(sec_id) if sec_id else "s?"
+            sec_title = str(meta.get("section_title") or "")
+            page = meta.get("page") or meta.get("page_start") or "?"
+            el_type = str(meta.get("element_type") or "text")
+            tag = "表格" if "table" in el_type else "段落"
+            lines.append(f"- [{alias} | {sec_title} | 第 {page} 页 | {tag}] {text[:320]}")
+        if not lines:
+            return self.search(query, limit=cap)
+        return (
+            f"语义检索 “{query}” 命中 {len(lines)} 处（可用 read_section / read_table 读取完整上下文）：\n"
+            + "\n".join(lines)
+        )
+
     def read_table(self, element_id: str, limit: int = 1200) -> str:
         element = self._table_by_id.get(self.resolve_element(element_id))
         if element is None:
@@ -513,7 +601,6 @@ class _ReadingSession:
         self.last_result = ""
         return read_ids
 
-    # ---- 状态卡 --------------------------------------------------------
     @staticmethod
     def _question_terms(question: str) -> set[str]:
         text = str(question or "").lower()
@@ -523,7 +610,7 @@ class _ReadingSession:
         return terms
 
     def _ordered_bank(self, question: str) -> dict[str, list[str]]:
-        """摘录按与问题的相关度排序（相同则按章节顺序），相关章节才不会被 8k 字上限挤掉。"""
+        """摘录按与问题的相关度排序（相同则按章节顺序），相关章节才不会被首轮上限挤掉。"""
         terms = self._question_terms(question)
         if not terms:
             return self.evidence_bank
@@ -544,58 +631,20 @@ class _ReadingSession:
         scored.sort(key=lambda item: (item[0], item[1]))
         return {section_id: quotes for _, _, section_id, quotes in scored}
 
-    def state_card(self, *, question: str, steps_left: int, doc_meta: dict[str, Any]) -> str:
-        read_bits = []
-        for section_id, chars in self.ledger.items():
-            section = self._resolve_section(section_id) or {}
-            read_bits.append(
-                f"{self.section_alias(section_id)} {section.get('section_number', '')} "
-                f"{section.get('section_title', section_id)}（{chars} 字）"
-            )
-        read_line = "；".join(read_bits) if read_bits else "尚未读取任何章节"
-        if self.inherited:
-            inherited = "、".join(self.section_alias(section_id) for section_id in self.inherited)
-            read_line += f"；此前精读留有摘录（可直接引用，不足再读）：{inherited}"
-        gap_bits = []
-        if steps_left > 1:
-            requested_unread = [
-                f"{_section_label(section)} {section['section_title']}"
-                for group in requested_targets(self.question or "", self.reader)
-                for section in group["sections"]
-                if not section["is_noise_section"] and not self.is_read(section["section_id"])
-            ]
-            if requested_unread:
-                gap_bits.append("用户点名、尚未读：" + "、".join(requested_unread[:4]))
-            candidates = {
-                "experiments": (
-                    "experiment",
-                    "result",
-                    "translation",
-                    "evaluation",
-                    "training",
-                    "ablation",
-                    "analysis",
-                ),
-                "limitations": ("limitation", "discussion", "future work", "conclusion"),
-            }
-            for category, keywords in candidates.items():
-                unread = [
-                    f"{section.get('section_number', '')} {section['section_title']}"
-                    for section in self.reader.sections
-                    if not section["is_noise_section"]
-                    and not self.is_read(section["section_id"])
-                    and any(key in str(section["section_title"]).lower() for key in keywords)
-                ]
-                if unread:
-                    gap_bits.append(f"{category}: " + "、".join(unread[:3]))
-        gap_block = (
-            "尚未读取、但标题可能承载对应模块的章节（可自行判断是否需要）：\n- "
-            + "\n- ".join(gap_bits)
-            + "\n"
-            if gap_bits
-            else ""
-        )
-        pending_refs = []
+    def _requested_unread_hints(self, steps_left: int) -> list[str]:
+        """返回用户点名但尚未读取的正文章节提示，避免直到提交 final 才被闸门退回。"""
+        if steps_left <= 1:
+            return []
+        return [
+            f"{self.section_alias(section['section_id'])} {_section_label(section)} {section['section_title']}"
+            for group in requested_targets(self.question or "", self.reader)
+            for section in group["sections"]
+            if not section["is_noise_section"] and not self.is_read(section["section_id"])
+        ][:4]
+
+    def _pending_ref_hints(self) -> list[str]:
+        """扫描已读文本引用但定义所在章节尚未读取的 Eq./Table 编号。"""
+        pending_refs: list[str] = []
         for kind, label in (("eq", "Eq."), ("table", "Table ")):
             for number in self.refs_seen.get(kind, set()):
                 target_ids = self.ref_index.get(kind, {}).get(number)
@@ -610,13 +659,11 @@ class _ReadingSession:
                     f"{label}{number} → {_section_label(target)} "
                     f"{target.get('section_title', '')}（未读）"
                 )
-        if pending_refs:
-            gap_block += (
-                "文本引用了、但定义所在节尚未读的编号（final 引用这些编号会被退回）：\n- "
-                + "\n- ".join(pending_refs[:6])
-                + "\n"
-            )
-        outline_lines = []
+        return pending_refs
+
+    def bootstrap_prompt(self, *, question: str, doc_meta: dict[str, Any]) -> str:
+        """构建只发送一次的静态初始前缀（论文元信息 + 完整目录 + 预读骨架摘录），最大化 KV Prefix Cache 命中。"""
+        outline_lines: list[str] = []
         for section in self.reader.sections:
             if section["is_noise_section"]:
                 continue
@@ -630,79 +677,148 @@ class _ReadingSession:
                 f" | 第 {section['page_start']}-{section['page_end']} 页"
                 f" | {len(section['text'])} 字 | 表{tables} 图{len(section['images'])}"
             )
-        recent = "\n".join(self.recent[-5:]) if self.recent else "（暂无）"
-        bank_lines = []
-        bank_chars = 0
+        prefill_char_cap = max(1500, int(self.char_budget * 0.3))
+        used_chars = 0
+        truncated_prefill = False
+        bank_lines: list[str] = []
         for section_id, quotes in self._ordered_bank(question).items():
             section = self._resolve_section(section_id) or {}
-            bank_lines.append(
+            header_line = (
                 f"- {self.section_alias(section_id)} | {section.get('section_number', '')} "
                 f"{section.get('section_title', '')}"
             )
+            section_lines: list[str] = []
+            section_chars = len(header_line) + 1
             for number, quote in enumerate(quotes, 1):
-                if bank_chars + len(quote) > 8000:
-                    break
                 ref = f"{self.section_alias(section_id)}#{number}"
-                bank_lines.append(f"  · [{ref}] {quote}")
-                bank_chars += len(quote)
-            if bank_chars >= 8000:
+                quote_line = f"  · [{ref}] {quote}"
+                if bank_lines and used_chars + section_chars + len(quote_line) + 1 > prefill_char_cap:
+                    truncated_prefill = True
+                    break
+                if not bank_lines and section_lines and section_chars + len(quote_line) + 1 > prefill_char_cap:
+                    truncated_prefill = True
+                    break
+                self._reported_quotes.add(ref)
+                section_lines.append(quote_line)
+                section_chars += len(quote_line) + 1
+            if section_lines:
+                bank_lines.append(header_line)
+                bank_lines.extend(section_lines)
+                used_chars += section_chars
+            if truncated_prefill:
                 break
-        evidence_block = (
-            "已读原文摘录（final 的 quotes 可直接写引用号，如 s12#2；也仍可逐字复制原句；不足再读）：\n"
-            + "\n".join(bank_lines)
-            + "\n"
-            if bank_lines
-            else ""
-        )
-        table_lines = []
+        if truncated_prefill:
+            bank_lines.append("（其余预读摘录将在后续轮次按需增量下发）")
+        table_lines: list[str] = []
+        table_budget = max(800, prefill_char_cap - used_chars)
+        table_used = 0
         for element_id, chunk in self.table_bank.items():
             element = self._table_by_id.get(element_id) or {}
-            table_lines.append(
+            line = (
                 f"- {self.element_alias(element_id)} | {element.get('section_title', '')} "
                 f"| 第 {element.get('page', '')} 页: {chunk[:500]}"
             )
-        table_block = (
-            "已读表格摘录（表格引文从这里复制；不要当作章节正文）：\n"
-            + "\n".join(table_lines)
-            + "\n"
-            if table_lines
+            if table_lines and table_used + len(line) + 1 > table_budget:
+                break
+            self._reported_tables.add(element_id)
+            table_lines.append(line)
+            table_used += len(line) + 1
+        prefill_block = (
+            "\n预读摘录（final 的 quotes 可直接写引用号如 s1#1）：\n" + "\n".join(bank_lines)
+            if bank_lines
             else ""
         )
-        digest_lines = []
-        for section_id, digest in self.section_digest.items():
-            section = self._resolve_section(section_id) or {}
-            digest_lines.append(
-                f"- {self.section_alias(section_id)} | {_section_label(section)} "
-                f"{section.get('section_title', '')}: {digest}"
+        if table_lines:
+            prefill_block += "\n\n预读表格摘录（表格引文可从这里复制）：\n" + "\n".join(table_lines)
+        return (
+            f"论文：{doc_meta['title']}（{doc_meta.get('year') or '年份未知'}，"
+            f"{doc_meta['section_count']} 节，{doc_meta['chunk_count']} 片段，"
+            f"{doc_meta['table_count']} 表 {doc_meta['image_count']} 图）\n"
+            f"用户意图：{question or '（未指定，按标准精读处理）'}\n\n"
+            f"章节清单（编号 | 标题 | 页码 | 字数 | 表/图）：\n"
+            + "\n".join(outline_lines)
+            + prefill_block
+            + f"\n\n预算上限：{self.char_budget} 字 / {self.max_steps} 步。\n"
+            "请开始调用工具读取关键章节，或信息充足时直接提交 final。"
+        )
+
+    def prepare_step_delta(
+        self, *, question: str, steps_left: int
+    ) -> tuple[str, list[str], list[str]]:
+        """构建每轮追加的增量消息，但先不提交已下发标记，由调用方在模型成功响应后再提交。"""
+        step_char_cap = max(1500, int(self.char_budget * 0.25))
+        new_quotes: list[str] = []
+        pending_quote_refs: list[str] = []
+        used_quote_chars = 0
+        for section_id, quotes in self._ordered_bank(question).items():
+            if len(new_quotes) >= 12 or used_quote_chars >= step_char_cap:
+                break
+            alias = self.section_alias(section_id)
+            for number, quote in enumerate(quotes, 1):
+                if len(new_quotes) >= 12:
+                    break
+                ref = f"{alias}#{number}"
+                if ref in self._reported_quotes:
+                    continue
+                line = f"· [{ref}] {quote}"
+                if new_quotes and used_quote_chars + len(line) + 1 > step_char_cap:
+                    break
+                pending_quote_refs.append(ref)
+                new_quotes.append(line)
+                used_quote_chars += len(line) + 1
+        new_tables: list[str] = []
+        pending_table_ids: list[str] = []
+        used_table_chars = 0
+        for element_id, chunk in self.table_bank.items():
+            if len(new_tables) >= 4:
+                break
+            if element_id in self._reported_tables:
+                continue
+            element = self._table_by_id.get(element_id) or {}
+            line = (
+                f"- {self.element_alias(element_id)} | {element.get('section_title', '')} "
+                f"| 第 {element.get('page', '')} 页: {chunk[:500]}"
             )
-        digest_block = (
-            "已读章节速览（每节一句原文关键句，只用于建立全局关系，引用时仍要逐字复制摘录）：\n"
-            + "\n".join(digest_lines)
-            + "\n"
-            if digest_lines
-            else ""
+            if new_tables and used_table_chars + len(line) + 1 > 2000:
+                break
+            pending_table_ids.append(element_id)
+            new_tables.append(line)
+            used_table_chars += len(line) + 1
+        parts: list[str] = []
+        if self.last_result:
+            parts.append(f"工具执行结果：\n{self.last_result}")
+        if new_quotes:
+            parts.append("新增可引用摘录编号：\n" + "\n".join(new_quotes))
+        if new_tables:
+            parts.append("新增已读表格摘录（表格引文可从这里复制）：\n" + "\n".join(new_tables))
+        requested_unread = self._requested_unread_hints(steps_left)
+        if requested_unread:
+            parts.append("用户点名、尚未读取的章节：\n- " + "\n- ".join(requested_unread))
+        pending_refs = self._pending_ref_hints()
+        if pending_refs:
+            parts.append(
+                "定义未读提醒（final 引用这些编号会被退回）：\n- " + "\n- ".join(pending_refs[:6])
+            )
+        parts.append(
+            f"预算进度：已读 {self.chars_read}/{self.char_budget} 字，剩余 {steps_left} 步。"
         )
-        last_block = (
-            f"最近一次工具结果：\n{self.last_result}" if self.last_result else "尚未调用任何工具。"
+        if self.chars_read >= self.char_budget:
+            parts.append("注意：读取预算已用尽，本轮必须提交 final。")
+        if steps_left <= 1:
+            parts.append(f"注意：本轮只剩 {steps_left} 步，必须立即提交 final，不要再调用工具。")
+        elif steps_left <= 3:
+            parts.append(f"注意：只剩 {steps_left} 步，先补最关键缺口，下一步立即提交 final。")
+        return "\n\n".join(parts), pending_quote_refs, pending_table_ids
+
+    def commit_reported(self, quote_refs: list[str], table_ids: list[str]) -> None:
+        """在模型成功接收该轮增量消息后提交已下发标记，避免重试丢失摘录。"""
+        self._reported_quotes.update(quote_refs)
+        self._reported_tables.update(table_ids)
+
+    def step_delta(self, *, question: str, steps_left: int) -> str:
+        """构建每轮追加的增量消息并立即提交已下发标记。"""
+        text, quote_refs, table_ids = self.prepare_step_delta(
+            question=question, steps_left=steps_left
         )
-        return STATE_TEMPLATE.format(
-            title=doc_meta["title"],
-            year=doc_meta.get("year") or "年份未知",
-            section_count=doc_meta["section_count"],
-            chunk_count=doc_meta["chunk_count"],
-            table_count=doc_meta["table_count"],
-            image_count=doc_meta["image_count"],
-            question=question or "（未指定，按标准精读处理）",
-            outline="\n".join(outline_lines),
-            read_sections=read_line,
-            digest_block=digest_block,
-            evidence_block=evidence_block,
-            table_block=table_block,
-            gap_block=gap_block,
-            recent=recent,
-            chars_read=self.chars_read,
-            char_budget=self.char_budget,
-            steps_left=steps_left,
-            max_steps=self.max_steps,
-            last_block=last_block,
-        )
+        self.commit_reported(quote_refs, table_ids)
+        return text
