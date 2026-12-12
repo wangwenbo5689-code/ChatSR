@@ -11,6 +11,7 @@ from app.services.chat_service import ChatService
 from app.services.corpus_service import CorpusService
 from app.services.embedding_lifecycle_service import EmbeddingLifecycleService
 from app.services.kb_service import KbService
+from app.services.personal_kb_service import PersonalKbService
 from app.services.session_store import SessionStore
 
 
@@ -34,6 +35,7 @@ class AppContext:
     chat_attachment_service: ChatAttachmentService
     embedding_service: EmbeddingLifecycleService
     kb_service: KbService
+    personal_kb_service: PersonalKbService
     sessions: dict[str, dict[str, Any]]
     model: RagRuntime | None = None
 
@@ -50,6 +52,7 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
         corpus_service=corpus_service,
         registry_path=config.data_dir / "kb" / "library.db",
     )
+    personal_kb_service = PersonalKbService(config.data_dir / "personal_kb")
     chat_attachment_service = ChatAttachmentService(
         config.data_dir / "chat_uploads",
         max_file_size_mb=config.max_file_size_mb,
@@ -64,6 +67,7 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
         chat_attachment_service=chat_attachment_service,
         embedding_service=EmbeddingLifecycleService(corpus_service),
         kb_service=kb_service,
+        personal_kb_service=personal_kb_service,
         sessions=session_store.load(),
     )
 
