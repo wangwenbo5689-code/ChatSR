@@ -90,7 +90,10 @@ ChatSR 是一个基于 FastAPI 的本地科研文献 RAG 问答服务，支持 O
 - **每会话检索配置**：会话列表每行提供齿轮入口，打开该会话专属配置页；文献、标签、年份、收藏范围互不影响，修改自动保存；新建会话默认全库检索。
 - **LLM API 页面配置**：顶部「LLM 设置」进入独立页面，可填写配置名称、模型类型、协议、Base URL、模型名、API Key、超时和 API 版本；支持 DeepSeek / OpenAI / Anthropic 预设与连接测试。每条配置独立保存到 `data/settings/llm.json`，右侧列表提供编辑 / 应用 / 删除；只有点击「应用」才热替换当前进程的生成模型与 Chains，API Key 查询接口只返回掩码。
 - **文献库管理**：元数据与向量库分离，支持状态校验、标签/年份/收藏筛选、详情与章节结构、元数据编辑、删除、重建索引、批量补齐、全库一致性扫描与修复、标题去重与元数据回填（含 PDF 首屏作者/年份/会议抽取）、CSV/JSON 导出。
-- **前端**：Vue 3 + Naive UI 单页应用，包含问答页、检索配置页、LLM API 设置页、文献库页；Markdown 渲染、复制回答、删除单轮、流式停止、会话搜索/重命名/删除、范围 chips、引用抽屉、配图展示、文献库详情与左栏底部对齐。
+- **前端**：Vue 3 + Naive UI 单页应用，包含问答页、检索配置页、LLM API 设置页、文献库页、个人知识库页；Markdown 渲染、复制回答、删除单轮、流式停止、会话搜索/重命名/删除、范围 chips、引用抽屉、配图展示、文献库详情与左栏底部对齐。
+- **个人知识库**：与科研文献库物理隔离的一套笔记/文稿库（SQLite + FTS5 + 独立 Chroma 集合），支持 md / txt / pdf / docx / tex / py / json / yaml / csv；检索走 FTS5 BM25 + 稠密向量 RRF 融合，可按分类与指定文档限定范围；问答页可切换只查个人库或双库联合。
+- **MCP 服务端**：`/mcp` 以 JSON-RPC 2.0 暴露 10 个工具（文献列表、检索、大纲、章节、表格、精读、对比、BibTeX、个人库列表与检索），外部 Agent 可直接调用；`scripts/chatsr_mcp_stdio.py` 供仅支持 stdio 的客户端接入。
+- **科研技能与模式**：`skills/*/SKILL.md` 声明式加载润色、CCF 审稿、相关工作、选题缺口四类技能，选中后追加到静态 system prompt；附件/对比/精读/直答/知识库五类执行模式集中声明在 `app/core/mode_registry.py`。
 - **离线部署**：Docling / RapidOCR / embedding / rerank 模型可预下载到本地目录，完全离线解析与检索。
 
 ## 核心接口
@@ -115,7 +118,7 @@ ChatSR 是一个基于 FastAPI 的本地科研文献 RAG 问答服务，支持 O
 | `/api/corpus/files` | GET | 本地语料目录 |
 | `/api/kb/figures/{doc_hash}/{filename}` | GET | 读取 PDF 内嵌图片（PNG 白名单校验） |
 
-文献库接口见下方「科研文献知识库管理」。
+文献库接口见下方「科研文献知识库管理」。个人知识库接口、MCP 工具清单与安全边界见 [docs/mcp-and-personal-kb.md](docs/mcp-and-personal-kb.md)。
 
 ## 离线模型（Docling / RapidOCR）
 

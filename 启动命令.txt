@@ -36,6 +36,25 @@ cd /d E:\chatSR\projects\ChatSR\ChatSR-main
 # 5) 浏览器打开
 http://localhost:8000
 
+# 6) MCP（可选）：让 Claude Code / Cursor / Codex 等外部 Agent 调用本机知识库
+#    服务端随 4A/4B 一起启动，不需要额外进程；先自检：
+curl.exe http://127.0.0.1:8000/mcp/info
+#    仅支持 stdio 的客户端用桥接脚本转发（默认转发到 http://127.0.0.1:8000/mcp）：
+.venv\Scripts\python.exe scripts\chatsr_mcp_stdio.py
+#    换端点： set CHATSR_MCP_URL=http://127.0.0.1:8000/mcp
+#    客户端配置示例（mcpServers 段）：
+#    {
+#      "mcpServers": {
+#        "chatsr": {
+#          "command": "E:\\chatSR\\projects\\ChatSR\\ChatSR-main\\.venv\\Scripts\\python.exe",
+#          "args": ["E:\\chatSR\\projects\\ChatSR\\ChatSR-main\\scripts\\chatsr_mcp_stdio.py"],
+#          "env": { "CHATSR_MCP_URL": "http://127.0.0.1:8000/mcp" }
+#        }
+#      }
+#    }
+#    注意：/mcp 无鉴权，默认只监听 127.0.0.1；不要把 config.ini 的 server.host
+#    改成 0.0.0.0 直接对公网暴露，否则等于开放知识库读写与精读算力。
+
 
 ------------------------------------------------------------
 config.ini 里可改的重要参数（节选）
@@ -67,3 +86,7 @@ config.ini 里可改的重要参数（节选）
   并确保 ollama serve 已启动、已 ollama pull qwen2.5:3b。
 - 注意：重新执行 pip install -r requirements.txt 会把 CUDA 版 torch 覆盖回 CPU 版，
   之后需重新执行上面的 3B 步骤。可用 python -c "import torch; print(torch.cuda.is_available())" 验证（应输出 True）。
+- 个人知识库数据在 data\personal_kb\（personal_kb.db + files\），与文献库索引分离，
+  支持 md / txt / pdf / docx / tex / py / json / yaml / csv；笔记也可直接在网页「个人知识库」页新建。
+- MCP 工具清单、个人库接口与技能说明见 docs\mcp-and-personal-kb.md。
+- 科研技能放在 skills\<目录>\SKILL.md，新增或修改后需重启服务才生效。
