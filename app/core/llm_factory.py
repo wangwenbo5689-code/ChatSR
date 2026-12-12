@@ -214,3 +214,16 @@ def _create_anthropic_llm(
     if resolved_version:
         kwargs["default_headers"] = {"anthropic-version": resolved_version}
     return ChatAnthropic(**kwargs)
+
+
+def bind_llm_temperature(llm: Any, temperature: float = 0.1) -> Any:
+    """为支持 .bind() 的 LangChain 模型安全绑定温度；测试替身或不支持时原样返回。"""
+    if llm is None:
+        return None
+    bind_fn = getattr(llm, "bind", None)
+    if callable(bind_fn):
+        try:
+            return bind_fn(temperature=temperature)
+        except Exception:
+            return llm
+    return llm

@@ -90,6 +90,48 @@ class RagHistoryManager:
         return messages
 
     @staticmethod
+    def project_messages(
+        pairs: list[list[str]],
+        *,
+        system_prompt: str = "",
+        summary: str = "",
+    ) -> list[BaseMessage]:
+        """缓存友好的消息投影：静态 SystemMessage 固定在索引 0，压缩摘要并入当前轮以严格保持 Human/AI 交替。"""
+        messages: list[BaseMessage] = []
+        if system_prompt:
+            messages.append(SystemMessage(content=str(system_prompt)))
+        pair_list = list(pairs or [])
+        last_pair = pair_list[-1] if pair_list else None
+        has_pending_tail = bool(
+            last_pair and len(last_pair) > 0 and last_pair[0] and (len(last_pair) < 2 or not last_pair[1])
+        )
+        completed_pairs = pair_list[:-1] if has_pending_tail else pair_list
+        for pair in completed_pairs:
+            if not pair or not pair[0]:
+                continue
+            messages.append(HumanMessage(content=pair[0]))
+            if len(pair) >= 2 and pair[1]:
+                messages.append(AIMessage(content=pair[1]))
+            else:
+                # 历史中某轮回答为空时补占位回复，既保留用户提问脉络，又保持严格 Human/AI 交替
+                messages.append(AIMessage(content="（该轮回答未完成）"))
+        checkpoint = (
+            "【更早对话压缩检查点（仅用于理解指代与脉络，不得当作文献事实依据）】\n"
+            f"{summary.strip()}"
+            if summary and summary.strip()
+            else ""
+        )
+        if has_pending_tail and last_pair is not None:
+            pending_text = (
+                f"{checkpoint}\n\n{last_pair[0]}" if checkpoint else str(last_pair[0])
+            )
+            messages.append(HumanMessage(content=pending_text))
+        elif checkpoint:
+            messages.append(HumanMessage(content=checkpoint))
+            messages.append(AIMessage(content="已了解上述历史对话脉络。"))
+        return messages
+
+    @staticmethod
     def messages_to_history_pairs(messages: list[BaseMessage]) -> list[list[str]]:
         """将 LangChain BaseMessage 列表转为 List[List[str]] 格式
 

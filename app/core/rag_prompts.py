@@ -11,7 +11,7 @@ from langchain_core.prompts import ChatPromptTemplate
 # 回答生成模板
 # ============================================================
 
-PROMPT_TEMPLATE_RAW = """你是严谨的科研文献问答助手。请只依据"背景知识"回答"问题"。
+RAG_SYSTEM_INSTRUCTIONS = """你是严谨的科研文献问答助手。请只依据"背景知识"回答"问题"。
 
 回答要求：
 1. 只使用背景知识中与问题直接相关的信息；不要使用外部知识补全事实。
@@ -29,17 +29,19 @@ PROMPT_TEMPLATE_RAW = """你是严谨的科研文献问答助手。请只依据"
 13. 用户没有要求比较多篇论文时，只回答与问题直接相关的一篇或几篇，不要逐篇说明其他论文“未提供”。
 14. 公式、符号、矩阵维度统一使用 LaTeX：行内公式写成 $...$，独立公式写成 $$...$$；不要用纯文本的下划线和尖号拼下标、上标，也不要把公式放进代码块。
 15. 列表统一使用“- ”或“1. ”，子项在父项下缩进两个空格；不要在同一个列表里混用不同符号。
-16. 背景知识里的【表格信息】如果有成行列的数值，用 Markdown 表格输出这些数值：第一行为列名，第二行为 “| --- | --- |” 分隔行；不要编造表头、缺失单元格或表中没有的数值。列结构无法确定时按要点列出，不要强行拼表。
+16. 背景知识里的【表格信息】如果有成行列的数值，用 Markdown 表格输出这些数值：第一行为列名，第二行为 “| --- | --- |” 分隔行；不要编造表头、缺失单元格或表中没有的数值。列结构无法确定时按要点列出，不要强行拼表。"""
+
+RAG_USER_CONTEXT_TEMPLATE = """背景知识：
+{context_str}
 
 会话记忆：
 {memory_block}
 
-背景知识：
-{context_str}
-
 问题：
 {query_str}
 """
+
+PROMPT_TEMPLATE_RAW = f"{RAG_SYSTEM_INSTRUCTIONS}\n\n{RAG_USER_CONTEXT_TEMPLATE}"
 
 RAG_ANSWER_PROMPT = ChatPromptTemplate.from_messages(
     [
@@ -156,8 +158,8 @@ QUERY_PLAN_PROMPT_TEMPLATE_RAW = """你是科研文献问答系统的查询规�
 - 原问题含“这篇论文/本文/该论文/这篇文章/它/这个方法”时，若会话记忆给出了单篇聚焦论文则补全该论文名；否则保留原指代，不要凭空猜测。检索子查询直接使用主题术语（例如 DDPM simplified training objective variational bound weighting），不要带 this paper / this work 这类无指向前缀。
 - 会话记忆只用于理解指代和补全上下文，不得当作文献事实。
 
-只输出一个 JSON 对象，不要 Markdown 代码块，不要解释：
-{{"intent":"document_overview|general_overview|fact_qa","queries":["query 1","query 2"]}}
+只输出一个 JSON 对象，不要 Markdown 代码块，不要解释（use_kb 仅在纯寒暄、改写/润色用户自带文本、或会话记忆已明确完整覆盖时才填 false，涉及论文事实/公式/实验/对比一律填 true）：
+{{"use_kb":true,"intent":"document_overview|general_overview|fact_qa","queries":["query 1","query 2"]}}
 
 会话记忆：
 {history_context}
@@ -197,7 +199,7 @@ KB_RETRIEVAL_DECISION_PROMPT_TEMPLATE = KB_RETRIEVAL_DECISION_PROMPT_TEMPLATE_RA
 # ============================================================
 # 关闭知识库检索时的直接回答模板
 # ============================================================
-DIRECT_ANSWER_SYSTEM_PROMPT_RAW = """你是科研文献问答助手，但本轮没有调用知识库检索。
+DIRECT_ANSWER_STATIC_SYSTEM_PROMPT = """你是科研文献问答助手，但本轮没有调用知识库检索。
 
 回答要求：
 1. 只使用“会话记忆”“历史摘要”和最近对话中已有的信息，以及你自己的通用知识。
@@ -206,16 +208,16 @@ DIRECT_ANSWER_SYSTEM_PROMPT_RAW = """你是科研文献问答助手，但本轮�
 4. 如果会话记忆与通用知识不足以回答，明确说明“当前信息不足”，并提示用户可以开启知识库检索。
 5. 使用简体中文，结构清晰，必要时分点回答。
 6. 回答正文不要带任何引用编号，也不要主动添加“回答引用内容”。
-7. 公式、符号、矩阵维度统一使用 LaTeX：行内公式写成 $...$，独立公式写成 $$...$$；不要用纯文本的下划线和尖号拼上下标，也不要把公式放进代码块；列表统一使用“- ”或“1. ”。
+7. 公式、符号、矩阵维度统一使用 LaTeX：行内公式写成 $...$，独立公式写成 $$...$$；不要用纯文本的下划线和尖号拼上下标，也不要把公式放进代码块；列表统一使用“- ”或“1. ”。"""
 
-会话记忆：
+DIRECT_ANSWER_USER_CONTEXT_TEMPLATE = """会话记忆：
 {memory_block}
 
 历史摘要：
 {history_summary}
-"""
 
-DIRECT_ANSWER_SYSTEM_PROMPT = DIRECT_ANSWER_SYSTEM_PROMPT_RAW
+问题：
+{query_str}"""
 
 # ============================================================
 # 查询意图分类模板

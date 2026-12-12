@@ -22,6 +22,8 @@ from app.api.route_utils import (
     require_non_empty_text,
     require_valid_identifier,
 )
+from app.core.mode_registry import ModeContext, default_mode_registry
+from app.core.skill_registry import default_skill_registry
 from app.services.chat_attachment_service import ChatAttachmentError
 from app.services.comparison_agent import ASPECTS, ComparisonAgent
 from app.services.comparison_chat import detect_comparison_intent
@@ -49,6 +51,8 @@ def _build_chat_stream_form(
     deep_mode: bool = Form(False),
     compare_mode: bool = Form(False),
     comparison_aspects_json: str = Form("[]"),
+    skill_id: str | None = Form(None),
+    kb_source: str = Form("literature"),
 ) -> ChatStreamForm:
     return ChatStreamForm(
         message=message,
@@ -66,6 +70,8 @@ def _build_chat_stream_form(
         deep_mode=deep_mode,
         compare_mode=compare_mode,
         comparison_aspects_json=comparison_aspects_json,
+        skill_id=skill_id,
+        kb_source=kb_source,
     )
 
 
@@ -115,12 +121,19 @@ def chat_stream(
         context.session_store.validate_session_id,
         "无效的会话ID",
     )
+    skill_spec = default_skill_registry.get(form.skill_id)
+    effective_temp = (
+        skill_spec.temperature_hint
+        if form.temperature is None and skill_spec and skill_spec.temperature_hint is not None
+        else form.temperature
+    )
     max_length, context_len, temperature = clamp_generation_params(
         max_length=form.max_length,
         context_len=form.context_len,
-        temperature=form.temperature,
+        temperature=effective_temp,
         limits=limits,
     )
+    active_skill_prompt = skill_spec.prompt if skill_spec else None
     selected_doc_paths = parse_selected_doc_paths(
         form.selected_doc_paths_json, context.corpus_service
     )
@@ -151,16 +164,26 @@ def chat_stream(
             favorite_only=form.scope_favorite_only,
         )
 
-    deep_mode = bool(form.deep_mode)
-    compare_mode = bool(form.compare_mode)
+    kb_source = str(form.kb_source or "literature").strip().lower()
+    if kb_source not in {"literature", "personal", "both"}:
+        kb_source = "literature"
+
+    deep_mode = bool(form.deep_mode) and kb_source != "personal"
+    compare_mode = bool(form.compare_mode) and kb_source != "personal"
+    resolved_mode = default_mode_registry.resolve(
+        ModeContext(
+            message=message,
+            has_attachment=bool(attachment),
+            kb_retrieval_enabled=kb_retrieval_enabled,
+            selected_count=len(selected_doc_paths),
+            deep_mode=deep_mode,
+            compare_mode=compare_mode,
+            compare_intent=detect_comparison_intent(message),
+            reading_intent=detect_reading_intent(message),
+        )
+    )
     comparison_target = None
-    if (
-        not attachment
-        and kb_retrieval_enabled
-        and context.model is not None
-        and 2 <= len(selected_doc_paths) <= 5
-        and (compare_mode or detect_comparison_intent(message))
-    ):
+    if resolved_mode.mode_id == "comparison" and context.model is not None:
         llm = getattr(context.model, "llm", None)
         retriever = getattr(context.model, "hierarchical_retriever", None)
         doc_hashes: list[str] = []
@@ -181,7 +204,9 @@ def chat_stream(
                 _use_cache: bool = not compare_mode,
             ):
                 if _use_cache:
-                    cached = comparison_result_cache.get(_hashes, _aspects, _message, 2400)
+                    cached = comparison_result_cache.get(
+                        _hashes, _aspects, _message, 2400, skill_id=form.skill_id or ""
+                    )
                     if cached is not None:
                         yield {"type": "matrix", "data": cached}
                         yield {
@@ -194,7 +219,11 @@ def chat_stream(
                 agent = ComparisonAgent(_retriever, llm=_llm)
                 matrix_snapshot = None
                 for event in agent.stream_run(
-                    _hashes, aspects=_aspects, question=_message, max_chars_per_section=2400
+                    _hashes,
+                    aspects=_aspects,
+                    question=_message,
+                    max_chars_per_section=2400,
+                    skill_prompt=active_skill_prompt,
                 ):
                     if isinstance(event, dict) and event.get("type") == "matrix":
                         matrix_snapshot = dict(event.get("data") or {})
@@ -206,19 +235,15 @@ def chat_stream(
                         final_snap = dict(matrix_snapshot)
                         final_snap["synthesis_mode"] = event.get("synthesis_mode") or "extractive"
                         final_snap["synthesis_markdown"] = event.get("synthesis_markdown") or ""
-                        comparison_result_cache.put(_hashes, _aspects, _message, 2400, final_snap)
+                        comparison_result_cache.put(
+                            _hashes, _aspects, _message, 2400, final_snap, skill_id=form.skill_id or ""
+                        )
                     yield event
 
             comparison_target = _comparison_target
 
     reading_target = None
-    if (
-        comparison_target is None
-        and not attachment
-        and kb_retrieval_enabled
-        and context.model is not None
-        and (deep_mode or (len(selected_doc_paths) == 1 and detect_reading_intent(message)))
-    ):
+    if resolved_mode.mode_id == "reading" and comparison_target is None and context.model is not None:
         llm = getattr(context.model, "llm", None)
         retriever = getattr(context.model, "hierarchical_retriever", None)
         doc_hash = ""
@@ -274,7 +299,9 @@ def chat_stream(
                 on_progress: Callable[[str], None] | None = None,
             ):
                 """自主精读；未完成时回退经典流水线并把原因带回给用户看。"""
-                cached = reading_result_cache.get(_doc, _message, "auto")
+                cached = reading_result_cache.get(
+                    _doc, _message, "auto", skill_id=form.skill_id or ""
+                )
                 if cached is not None:
                     if on_progress:
                         on_progress("复用刚才这篇文献的精读结果")
@@ -286,9 +313,14 @@ def chat_stream(
 
                 try:
                     result = AgenticReadingAgent(_retriever, _llm, on_progress=_report).run(
-                        _doc, question=_message, mode="auto"
+                        _doc,
+                        question=_message,
+                        mode="auto",
+                        skill_prompt=active_skill_prompt,
                     )
-                    reading_result_cache.put(_doc, _message, "auto", result)
+                    reading_result_cache.put(
+                        _doc, _message, "auto", result, skill_id=form.skill_id or ""
+                    )
                 except (ValueError, KeyError) as exc:
                     raw_err = str(exc)
                     if raw_err.startswith("LLM_FATAL: "):
@@ -301,7 +333,9 @@ def chat_stream(
                     else:
                         logger.warning(f"自主精读未完成，回退经典精读流水线：{exc}")
                         _report("自主精读未完成，切换到快速精读")
-                        result = ReadingAgent(_retriever, llm=_llm).run(_doc, focus=_message)
+                        result = ReadingAgent(_retriever, llm=_llm).run(
+                            _doc, focus=_message, skill_prompt=active_skill_prompt
+                        )
                         result["fallback_reason"] = raw_err[:200]
                 return result
 
@@ -320,6 +354,14 @@ def chat_stream(
             "type_label": attachment["type_label"],
             "char_count": attachment["char_count"],
         }
+
+    effective_mode_id = resolved_mode.mode_id
+    if kb_source == "personal" and not attachment and kb_retrieval_enabled:
+        effective_mode_id = "personal_kb"
+    elif (effective_mode_id == "comparison" and comparison_target is None) or (
+        effective_mode_id == "reading" and reading_target is None
+    ):
+        effective_mode_id = "kb_qa"
 
     return StreamingResponse(
         context.chat_service.stream_events(
@@ -340,6 +382,10 @@ def chat_stream(
             kb_retrieval_enabled=kb_retrieval_enabled,
             reading_target=reading_target,
             comparison_target=comparison_target,
+            mode_id=effective_mode_id,
+            skill_id=form.skill_id,
+            kb_source=kb_source,
+            personal_kb_service=context.personal_kb_service,
         ),
         media_type="text/event-stream",
         headers={

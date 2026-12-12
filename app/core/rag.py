@@ -597,6 +597,7 @@ class Rag:
         memory_block="",
         attachment_context=None,
         direct_answer=False,
+        skill_prompt=None,
     ):
         """流式预测
 
@@ -627,6 +628,7 @@ class Rag:
             memory_block=memory_block,
             attachment_context=attachment_context,
             direct_answer=direct_answer,
+            skill_prompt=skill_prompt,
         )
 
     def save_corpus_emb(self):

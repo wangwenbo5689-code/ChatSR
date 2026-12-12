@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.app_context import get_app_context
+from app.core.skill_registry import default_skill_registry
 from app.services.llm_settings_service import (
     LlmSettingsError,
     apply_llm_profile,
@@ -75,6 +76,12 @@ class RerankSettingsPayload(BaseModel):
     profile_id: str | None = Field(None, description="编辑已有配置时传入")
     profile_name: str | None = Field(None, description="配置名称")
     apply: bool = Field(True, description="保存后是否立即热应用")
+
+
+@router.get("/api/skills")
+def list_skills():
+    """列出可用的 CCF-A 科研写作、审稿与选题技能。"""
+    return {"skills": default_skill_registry.list_skills()}
 
 
 @router.get("/api/health")

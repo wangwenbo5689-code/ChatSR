@@ -9,18 +9,24 @@ from fastapi import BackgroundTasks
 from loguru import logger
 
 from app.core.followup_suggestions import build_followup_suggestions
+from app.core.mode_registry import default_mode_registry
 from app.core.session_memory import (
     build_scope_reference_hint,
     build_session_memory_block,
     normalize_session_memory,
     update_session_memory,
 )
+from app.core.skill_registry import append_skill_prompt, default_skill_registry
 from app.services.chat_attachment_service import ChatAttachmentError
 from app.services.comparison_chat import (
     build_comparison_followups,
     build_comparison_sources,
 )
-from app.services.reading_chat import build_reading_answer, chunk_markdown
+from app.services.reading_chat import (
+    build_reading_answer,
+    build_reading_trajectory,
+    chunk_markdown,
+)
 
 
 class ChatService:
@@ -55,6 +61,120 @@ class ChatService:
         except Exception as exc:
             logger.error(f"Background compression failed: {exc}")
 
+    @classmethod
+    def _start_frame(
+        cls,
+        *,
+        query_id: str,
+        intent: str,
+        retrieval_mode: str | None = None,
+        mode_id: str | None = None,
+        skill_id: str | None = None,
+    ) -> str:
+        payload: dict[str, Any] = {"type": "start", "query_id": query_id, "intent": intent}
+        if retrieval_mode:
+            payload["retrieval_mode"] = retrieval_mode
+        if mode_id:
+            payload["mode_id"] = mode_id
+        if skill_id:
+            payload["skill_id"] = skill_id
+        return cls._sse(payload)
+
+    def _emit_error(
+        self,
+        *,
+        session_id: str,
+        query_id: str,
+        intent: str,
+        mode_id: str | None,
+        error_code: str,
+        error_msg: str,
+        emit_start: bool = True,
+    ):
+        if emit_start:
+            yield self._start_frame(query_id=query_id, intent=intent, mode_id=mode_id)
+        self._log(
+            "error",
+            "chat_stream_error",
+            session_id=session_id,
+            query_id=query_id,
+            intent=intent,
+            error_code=error_code,
+            error_message=error_msg,
+        )
+        yield self._sse(
+            {
+                "type": "error",
+                "message": error_msg,
+                "error_code": error_code,
+                "query_id": query_id,
+                "intent": intent,
+            }
+        )
+
+    def _commit_turn(
+        self,
+        *,
+        model: Any,
+        sessions: dict,
+        session_lock: Any,
+        background_tasks: BackgroundTasks,
+        session_id: str,
+        message: str,
+        answer: str,
+        latest_summary: str,
+        memory_snapshot: dict[str, Any],
+        sources: list[dict[str, Any]] | None = None,
+        images: list[dict[str, Any]] | None = None,
+        scope: dict | None = None,
+        abstained: bool = False,
+        comparison: dict[str, Any] | None = None,
+        trajectory: list[dict[str, Any]] | None = None,
+        mode_id: str | None = None,
+        skill_id: str | None = None,
+        refresh_live_memory: bool = False,
+        schedule_compress: bool = True,
+    ) -> None:
+        with session_lock:
+            base_memory = memory_snapshot
+            if refresh_live_memory:
+                live_session = self.session_store.ensure_session(sessions, session_id)
+                base_memory = normalize_session_memory(
+                    (live_session.get("meta") or {}).get("memory")
+                )
+            updated_memory = update_session_memory(
+                base_memory,
+                question=message,
+                answer=answer,
+                sources=sources or [],
+                scope=scope,
+                abstained=abstained,
+            )
+            final_history = self.session_store.store_chat_turn(
+                sessions,
+                session_id,
+                message,
+                answer,
+                sources=sources or [],
+                images=images or [],
+                memory=updated_memory,
+                comparison=comparison,
+                trajectory=trajectory,
+                mode_id=mode_id,
+                skill_id=skill_id,
+            )
+        if schedule_compress:
+            background_tasks.add_task(
+                self._background_compress,
+                model,
+                sessions,
+                session_lock,
+                final_history,
+                latest_summary,
+                session_id,
+                self.session_store,
+            )
+
     def stream_events(
         self,
         model: Any,
@@ -74,6 +194,10 @@ class ChatService:
         kb_retrieval_enabled: bool = True,
         reading_target=None,
         comparison_target=None,
+        mode_id: str | None = None,
+        skill_id: str | None = None,
+        kb_source: str = "literature",
+        personal_kb_service=None,
     ):
         query_id = str(uuid.uuid4())
         with session_lock:
@@ -104,14 +228,31 @@ class ChatService:
         attachment_context = None
         kb_enabled = bool(kb_retrieval_enabled)
         direct_answer = False
+        skill_spec = default_skill_registry.get(skill_id)
+        skill_prompt = skill_spec.prompt if skill_spec else None
+        active_skill_id = skill_spec.skill_id if skill_spec else None
+        normalized_source = str(kb_source or "literature").strip().lower()
+        if normalized_source not in {"literature", "personal", "both"}:
+            normalized_source = "literature"
+        effective_mode_id = mode_id or (
+            "attachment"
+            if attachment
+            else "comparison"
+            if comparison_target and kb_enabled
+            else "reading"
+            if reading_target and kb_enabled
+            else "kb_qa"
+            if kb_enabled
+            else "direct"
+        )
         retrieval_mode = "kb" if kb_enabled else "direct"
 
+        comparison_ok = False
         # 多文献横向对比：直接流式输出六维证据矩阵与综合结论，并落入会话历史与记忆。
-        if comparison_target and kb_enabled and not attachment:
+        if effective_mode_id == "comparison" and comparison_target and kb_enabled and not attachment:
             yield self._sse({"type": "progress", "content": "正在抽取多篇文献的六维证据矩阵…"})
             comparison_matrix: dict[str, Any] | None = None
             streamed_any_delta = False
-            comparison_ok = False
             try:
                 for event in comparison_target():
                     if not isinstance(event, dict):
@@ -130,13 +271,12 @@ class ChatService:
                             evidence=comparison_matrix.get("evidence_count"),
                             cached=bool(comparison_matrix.get("cached")),
                         )
-                        yield self._sse(
-                            {
-                                "type": "start",
-                                "query_id": query_id,
-                                "intent": intent,
-                                "retrieval_mode": retrieval_mode,
-                            }
+                        yield self._start_frame(
+                            query_id=query_id,
+                            intent=intent,
+                            retrieval_mode=retrieval_mode,
+                            mode_id=effective_mode_id,
+                            skill_id=active_skill_id,
                         )
                         yield self._sse({"type": "comparison", "data": comparison_matrix})
                     elif ev_type == "delta":
@@ -165,41 +305,53 @@ class ChatService:
             if comparison_ok and comparison_matrix is not None:
                 reference_sources = build_comparison_sources(comparison_matrix)
                 followups = build_comparison_followups(comparison_matrix)
-                with session_lock:
-                    updated_memory = update_session_memory(
-                        memory_snapshot,
-                        question=message,
-                        answer=assistant_full,
-                        sources=reference_sources,
-                        scope=scope,
-                        abstained=False,
-                    )
-                    final_history = self.session_store.store_chat_turn(
-                        sessions,
-                        session_id,
-                        message,
-                        assistant_full,
-                        sources=reference_sources,
-                        images=[],
-                        memory=updated_memory,
-                        comparison=comparison_matrix,
-                    )
-                background_tasks.add_task(
-                    self._background_compress,
-                    model,
-                    sessions,
-                    session_lock,
-                    final_history,
-                    latest_summary,
-                    session_id,
-                    self.session_store,
+                comp_trajectory = [
+                    {
+                        "kind": "outline",
+                        "label": "抽取多篇文献六维矩阵",
+                        "detail": f"覆盖 {len(comparison_matrix.get('documents') or [])} 篇文献 · {comparison_matrix.get('evidence_count') or 0} 条证据",
+                        "status": "ok",
+                    },
+                    {
+                        "kind": "verify",
+                        "label": "横向综合归纳",
+                        "detail": (
+                            "综合模式："
+                            + (
+                                "模型综合归纳"
+                                if comparison_matrix.get("synthesis_mode") == "llm"
+                                else "原文证据汇总"
+                            )
+                        ),
+                        "status": "ok",
+                    },
+                ]
+                self._commit_turn(
+                    model=model,
+                    sessions=sessions,
+                    session_lock=session_lock,
+                    background_tasks=background_tasks,
+                    session_id=session_id,
+                    message=message,
+                    answer=assistant_full,
+                    latest_summary=latest_summary,
+                    memory_snapshot=memory_snapshot,
+                    sources=reference_sources,
+                    scope=scope,
+                    comparison=comparison_matrix,
+                    trajectory=comp_trajectory,
+                    mode_id=effective_mode_id,
+                    skill_id=active_skill_id,
                 )
                 done_payload: dict[str, Any] = {
                     "type": "done",
                     "query_id": query_id,
                     "intent": "comparison",
                     "retrieval_mode": "comparison",
+                    "mode_id": effective_mode_id,
+                    **({"skill_id": active_skill_id} if active_skill_id else {}),
                     "comparison": comparison_matrix,
+                    "trajectory": comp_trajectory,
                 }
                 if reference_sources:
                     done_payload["sources"] = reference_sources
@@ -210,7 +362,7 @@ class ChatService:
 
         # 单篇精读：模型自主读章节，结果按问答页格式直接落进气泡。
         reading_result = None
-        if reading_target and kb_enabled and not attachment:
+        if effective_mode_id == "reading" and reading_target and kb_enabled and not attachment:
             # 精读要跑几十秒：放到工作线程里执行，期间把“正在读哪一节”作为 progress 帧推给前端，
             # 既给用户看进度，也让 SSE 连接在等待期间有心跳。
             events: queue.Queue = queue.Queue()
@@ -250,13 +402,12 @@ class ChatService:
                 sections_read=len(reading_result.get("sections_read") or []),
                 evidence=reading_result.get("evidence_count"),
             )
-            yield self._sse(
-                {
-                    "type": "start",
-                    "query_id": query_id,
-                    "intent": intent,
-                    "retrieval_mode": retrieval_mode,
-                }
+            yield self._start_frame(
+                query_id=query_id,
+                intent=intent,
+                retrieval_mode=retrieval_mode,
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
             )
             markdown, reading_sources, reading_images = build_reading_answer(reading_result)
             for piece in chunk_markdown(markdown):
@@ -264,39 +415,30 @@ class ChatService:
                 yield self._sse({"type": "delta", "content": piece})
             reference_sources = reading_sources
             reference_images = reading_images
-            with session_lock:
-                updated_memory = update_session_memory(
-                    memory_snapshot,
-                    question=message,
-                    answer=assistant_full,
-                    sources=reference_sources,
-                    scope=None,
-                    abstained=False,
-                )
-                final_history = self.session_store.store_chat_turn(
-                    sessions,
-                    session_id,
-                    message,
-                    assistant_full,
-                    sources=reference_sources,
-                    images=reference_images,
-                    memory=updated_memory,
-                )
-            background_tasks.add_task(
-                self._background_compress,
-                model,
-                sessions,
-                session_lock,
-                final_history,
-                latest_summary,
-                session_id,
-                self.session_store,
+            reading_trajectory = build_reading_trajectory(reading_result)
+            self._commit_turn(
+                model=model,
+                sessions=sessions,
+                session_lock=session_lock,
+                background_tasks=background_tasks,
+                session_id=session_id,
+                message=message,
+                answer=assistant_full,
+                latest_summary=latest_summary,
+                memory_snapshot=memory_snapshot,
+                sources=reference_sources,
+                images=reference_images,
+                trajectory=reading_trajectory,
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
             )
             done_payload = {
                 "type": "done",
                 "query_id": query_id,
                 "intent": intent,
                 "retrieval_mode": retrieval_mode,
+                "mode_id": effective_mode_id,
+                **({"skill_id": active_skill_id} if active_skill_id else {}),
                 "reading": {
                     "doc_hash": reading_result.get("doc_hash"),
                     "evidence_count": reading_result.get("evidence_count"),
@@ -305,6 +447,8 @@ class ChatService:
                     "coverage_ratio": reading_result.get("coverage_ratio"),
                 },
             }
+            if reading_trajectory:
+                done_payload["trajectory"] = reading_trajectory
             if reference_images:
                 done_payload["images"] = reference_images
             if reference_sources:
@@ -320,7 +464,178 @@ class ChatService:
             yield self._sse(done_payload)
             return
 
-        if attachment:
+        if effective_mode_id == "comparison" and not comparison_ok:
+            effective_mode_id = "kb_qa" if kb_enabled else "direct"
+            intent = "unknown"
+            retrieval_mode = "kb" if kb_enabled else "direct"
+        if effective_mode_id == "reading" and reading_result is None:
+            effective_mode_id = "kb_qa" if kb_enabled else "direct"
+            intent = "unknown"
+            retrieval_mode = "kb" if kb_enabled else "direct"
+
+        # 个人知识库独立问答：直接检索个人笔记/文稿并流式作答，不混入学术文献库。
+        if normalized_source == "personal" and personal_kb_service is not None and kb_enabled and not attachment:
+            from app.core.rag_prompts import RAG_SYSTEM_INSTRUCTIONS, RAG_USER_CONTEXT_TEMPLATE
+
+            effective_mode_id = "personal_kb"
+            intent = "personal_kb"
+            retrieval_mode = "personal_kb"
+            yield self._start_frame(
+                query_id=query_id,
+                intent=intent,
+                retrieval_mode=retrieval_mode,
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
+            )
+            hits = personal_kb_service.search(model, message, top_k=6)
+            if not hits:
+                no_hit_msg = "未在个人知识库中找到与该问题直接相关的文稿或笔记片段。请先在「个人知识库」中补充相关资料，或切换为双库联合检索。"
+                assistant_full = no_hit_msg
+                yield self._sse({"type": "delta", "content": no_hit_msg})
+                pkb_traj = [
+                    {
+                        "kind": "outline",
+                        "label": "个人知识库混合检索",
+                        "detail": "向量 + FTS5 均未命中相关片段",
+                        "status": "warn",
+                    }
+                ]
+                self._commit_turn(
+                    model=model,
+                    sessions=sessions,
+                    session_lock=session_lock,
+                    background_tasks=background_tasks,
+                    session_id=session_id,
+                    message=message,
+                    answer=assistant_full,
+                    latest_summary=latest_summary,
+                    memory_snapshot=memory_snapshot,
+                    abstained=True,
+                    trajectory=pkb_traj,
+                    mode_id=effective_mode_id,
+                    skill_id=active_skill_id,
+                    schedule_compress=False,
+                )
+                done_payload: dict[str, Any] = {
+                    "type": "done",
+                    "query_id": query_id,
+                    "intent": intent,
+                    "retrieval_mode": retrieval_mode,
+                    "mode_id": effective_mode_id,
+                    "abstained": True,
+                    "abstain_reason": "personal_kb_no_evidence",
+                    "trajectory": pkb_traj,
+                }
+                if active_skill_id:
+                    done_payload["skill_id"] = active_skill_id
+                yield self._sse(done_payload)
+                return
+
+            context_blocks: list[str] = []
+            pkb_sources: list[dict[str, Any]] = []
+            for idx, hit in enumerate(hits, start=1):
+                doc_title = str(hit.get("doc_title") or "个人笔记")
+                heading = str(hit.get("heading_path") or "正文")
+                body = str(hit.get("text") or "").strip()
+                context_blocks.append(f"[{idx}] 【个人资料：{doc_title} | {heading}】\n{body}")
+                pkb_sources.append(
+                    {
+                        "index": idx,
+                        "source": "personal_kb",
+                        "doc_title": doc_title,
+                        "section_title": f"{hit.get('category') or '个人资料'} · {heading}",
+                        "page": None,
+                        "element_type": "text",
+                        "text": body,
+                    }
+                )
+            user_prompt = RAG_USER_CONTEXT_TEMPLATE.format(
+                context_str="\n\n".join(context_blocks),
+                history_summary=summary_snapshot.strip() or "无",
+                query_str=message,
+                memory_block=memory_block.strip() or "无",
+            )
+            sys_prompt = append_skill_prompt(RAG_SYSTEM_INSTRUCTIONS, skill_prompt)
+            gen_svc = getattr(model, "_generation_service", None)
+            stream_fn = getattr(gen_svc, "stream_generate_answer", None)
+            if not callable(stream_fn):
+                # 模型未加载 / 生成服务初始化失败时不能静默提交一条空回答。
+                yield from self._emit_error(
+                    session_id=session_id,
+                    query_id=query_id,
+                    intent=intent,
+                    mode_id=effective_mode_id,
+                    error_code="MODEL_UNAVAILABLE",
+                    error_msg="生成模型尚未就绪，暂时无法回答个人知识库问题。请在「模型 API 设置」中确认模型可用后重试。",
+                    emit_start=False,
+                )
+                return
+            for chunk in stream_fn(
+                max_new_tokens=max_length,
+                temperature=temperature,
+                context_len=context_len,
+                history=history_snapshot + [[user_prompt, ""]],
+                history_summary="",
+                system_prompt=sys_prompt,
+            ):
+                assistant_full += chunk
+                yield self._sse({"type": "delta", "content": chunk})
+            pkb_traj = [
+                {
+                    "kind": "outline",
+                    "label": "个人知识库混合检索",
+                    "detail": f"Chroma 向量 + FTS5 词法融合，命中 {len(pkb_sources)} 条文稿片段",
+                    "status": "ok",
+                }
+            ]
+            self._commit_turn(
+                model=model,
+                sessions=sessions,
+                session_lock=session_lock,
+                background_tasks=background_tasks,
+                session_id=session_id,
+                message=message,
+                answer=assistant_full,
+                latest_summary=latest_summary,
+                memory_snapshot=memory_snapshot,
+                sources=pkb_sources,
+                trajectory=pkb_traj,
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
+            )
+            done_payload = {
+                "type": "done",
+                "query_id": query_id,
+                "intent": intent,
+                "retrieval_mode": retrieval_mode,
+                "mode_id": effective_mode_id,
+                "sources": pkb_sources,
+                "trajectory": pkb_traj,
+            }
+            if active_skill_id:
+                done_payload["skill_id"] = active_skill_id
+            yield self._sse(done_payload)
+            return
+
+        if (
+            normalized_source == "both"
+            and personal_kb_service is not None
+            and kb_enabled
+            and not attachment
+        ):
+            try:
+                personal_hits = personal_kb_service.search(model, message, top_k=3)
+            except Exception:
+                personal_hits = []
+            if personal_hits:
+                extra_lines = [
+                    f"- [{h.get('doc_title', '个人资料')} | {h.get('heading_path', '正文')}] {str(h.get('text') or '')[:320]}"
+                    for h in personal_hits
+                ]
+                personal_note = "【个人知识库补充参考（用户自己的文稿与笔记）】\n" + "\n".join(extra_lines)
+                memory_block = "\n\n".join(p for p in [memory_block, personal_note] if p)
+
+        if effective_mode_id == "attachment" and attachment:
             # 附件模式与知识库检索互斥：跳过查询规划，只解析附件上下文。
             intent = "attachment"
             planned_queries = None
@@ -340,83 +655,86 @@ class ChatService:
                     history_text=history_text,
                 )
             except ChatAttachmentError as exc:
-                error_msg = str(exc)
-                yield self._sse({"type": "start", "query_id": query_id, "intent": intent})
-                self._log(
-                    "error",
-                    "chat_stream_error",
+                yield from self._emit_error(
                     session_id=session_id,
                     query_id=query_id,
                     intent=intent,
+                    mode_id=effective_mode_id,
                     error_code="ATTACHMENT_ERROR",
-                    error_message=error_msg,
-                )
-                yield self._sse(
-                    {
-                        "type": "error",
-                        "message": error_msg,
-                        "error_code": "ATTACHMENT_ERROR",
-                        "query_id": query_id,
-                        "intent": intent,
-                    }
+                    error_msg=str(exc),
                 )
                 return
         elif kb_enabled:
-            # 开关开启时，先根据会话记忆判断本轮是否真的需要检索；
-            # 判断失败或信息不足时默认检索，避免漏掉文献证据。
-            gate = getattr(getattr(model, "query_expander", None), "should_use_kb", None)
-            if callable(gate):
-                try:
-                    kb_enabled = bool(
-                        gate(
-                            message,
-                            memory_block=memory_block,
-                            history=history_snapshot,
-                            history_summary=summary_snapshot,
+            expander = getattr(model, "query_expander", None)
+            plan_and_gate = getattr(expander, "plan_and_gate", None)
+            use_combined = callable(plan_and_gate)
+            if not use_combined:
+                gate = getattr(expander, "should_use_kb", None)
+                if callable(gate):
+                    try:
+                        kb_enabled = bool(
+                            gate(
+                                message,
+                                memory_block=memory_block,
+                                history=history_snapshot,
+                                history_summary=summary_snapshot,
+                            )
                         )
-                    )
-                except Exception as exc:
-                    logger.warning(f"kb retrieval gate failed, keep retrieval: {exc}")
-                    kb_enabled = True
+                    except Exception as exc:
+                        logger.warning(f"kb retrieval gate failed, keep retrieval: {exc}")
+                        kb_enabled = True
             if not kb_enabled:
                 intent = "direct"
                 planned_queries = None
                 direct_answer = True
                 retrieval_mode = "direct"
+                effective_mode_id = "direct"
             else:
                 try:
-                    plan = model.query_expander.plan_query(
-                        message,
-                        enabled=bool(getattr(model, "query_expansion", True)),
-                        history=history_snapshot,
-                        history_summary=summary_snapshot,
-                        memory_block=memory_block,
-                    )
-                    intent = str(plan.get("intent") or "unknown")
-                    planned_queries = list(plan.get("queries") or [])
+                    if use_combined:
+                        plan = plan_and_gate(
+                            message,
+                            enabled=bool(getattr(model, "query_expansion", True)),
+                            history=history_snapshot,
+                            history_summary=summary_snapshot,
+                            memory_block=memory_block,
+                            has_explicit_scope=bool(selected_doc_paths or scope_doc_hashes),
+                        )
+                        kb_enabled = bool(plan.get("use_kb", True))
+                    else:
+                        plan = expander.plan_query(
+                            message,
+                            enabled=bool(getattr(model, "query_expansion", True)),
+                            history=history_snapshot,
+                            history_summary=summary_snapshot,
+                            memory_block=memory_block,
+                        )
+                    if not kb_enabled:
+                        intent = "direct"
+                        planned_queries = None
+                        direct_answer = True
+                        retrieval_mode = "direct"
+                        effective_mode_id = "direct"
+                    else:
+                        intent = str(plan.get("intent") or "unknown")
+                        if (
+                            active_skill_id in {"related-work-writer", "research-idea-gap"}
+                            and intent == "fact_qa"
+                        ):
+                            intent = "general_overview"
+                        planned_queries = list(plan.get("queries") or [])
                 except Exception as exc:
                     # 认证类错误（API key 无效/缺失等）无法通过后续重试恢复，
                     # 立即透传可操作的错误提示，避免继续跑完检索后才失败（此前被归为笼统的“内部错误”）。
                     if self._is_auth_error(exc):
                         error_msg, error_code = self._classify_error(exc)
-                        yield self._sse({"type": "start", "query_id": query_id, "intent": intent})
-                        self._log(
-                            "error",
-                            "chat_stream_error",
+                        yield from self._emit_error(
                             session_id=session_id,
                             query_id=query_id,
                             intent=intent,
+                            mode_id=effective_mode_id,
                             error_code=error_code,
-                            error_message=error_msg,
-                        )
-                        yield self._sse(
-                            {
-                                "type": "error",
-                                "message": error_msg,
-                                "error_code": error_code,
-                                "query_id": query_id,
-                                "intent": intent,
-                            }
+                            error_msg=error_msg,
                         )
                         return
                     # 规划失败时回退到旧分类；检索侧仍会自行生成查询。
@@ -426,26 +744,13 @@ class ChatService:
                     except Exception as classify_exc:
                         if self._is_auth_error(classify_exc):
                             error_msg, error_code = self._classify_error(classify_exc)
-                            yield self._sse(
-                                {"type": "start", "query_id": query_id, "intent": intent}
-                            )
-                            self._log(
-                                "error",
-                                "chat_stream_error",
+                            yield from self._emit_error(
                                 session_id=session_id,
                                 query_id=query_id,
                                 intent=intent,
+                                mode_id=effective_mode_id,
                                 error_code=error_code,
-                                error_message=error_msg,
-                            )
-                            yield self._sse(
-                                {
-                                    "type": "error",
-                                    "message": error_msg,
-                                    "error_code": error_code,
-                                    "query_id": query_id,
-                                    "intent": intent,
-                                }
+                                error_msg=error_msg,
                             )
                             return
                         logger.warning(
@@ -457,6 +762,7 @@ class ChatService:
             planned_queries = None
             direct_answer = True
             retrieval_mode = "direct"
+            effective_mode_id = "direct"
 
         if direct_answer:
             # 双保险：即使调用方残留了文档路径或范围哈希，也不传给检索链路。
@@ -474,34 +780,38 @@ class ChatService:
         )
 
         try:
-            yield self._sse(
-                {
-                    "type": "start",
-                    "query_id": query_id,
-                    "intent": intent,
-                    "retrieval_mode": retrieval_mode,
-                }
+            yield self._start_frame(
+                query_id=query_id,
+                intent=intent,
+                retrieval_mode=retrieval_mode,
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
             )
-            for chunk in model.predict_stream(
-                message,
-                max_length=max_length,
-                context_len=context_len,
-                temperature=temperature,
-                history=history_snapshot,
-                history_summary=summary_snapshot,
-                selected_doc_paths=selected_doc_paths,
-                intent=intent if intent != "unknown" else None,
-                sub_queries=planned_queries,
-                trace_ctx={"session_id": session_id, "query_id": query_id},
-                scope_doc_hashes=scope_doc_hashes,
-                memory_block=memory_block,
-                attachment_context=attachment_context,
-                direct_answer=direct_answer,
-            ):
+            retrieval_trail: dict[str, Any] | None = None
+            predict_kwargs: dict[str, Any] = {
+                "max_length": max_length,
+                "context_len": context_len,
+                "temperature": temperature,
+                "history": history_snapshot,
+                "history_summary": summary_snapshot,
+                "selected_doc_paths": selected_doc_paths,
+                "intent": intent if intent != "unknown" else None,
+                "sub_queries": planned_queries,
+                "trace_ctx": {"session_id": session_id, "query_id": query_id},
+                "scope_doc_hashes": scope_doc_hashes,
+                "memory_block": memory_block,
+                "attachment_context": attachment_context,
+                "direct_answer": direct_answer,
+            }
+            if skill_prompt:
+                predict_kwargs["skill_prompt"] = skill_prompt
+            for chunk in model.predict_stream(message, **predict_kwargs):
                 if isinstance(chunk, dict) and "history" in chunk:
                     latest_summary = chunk["history_summary"]
                     abstained = bool(chunk.get("abstained"))
                     abstain_reason = str(chunk.get("abstain_reason") or "")
+                    if isinstance(chunk.get("retrieval_trail"), dict):
+                        retrieval_trail = dict(chunk["retrieval_trail"])
                     chunk_images = chunk.get("images")
                     if isinstance(chunk_images, list):
                         reference_images = chunk_images
@@ -512,39 +822,36 @@ class ChatService:
                 assistant_full += chunk
                 yield self._sse({"type": "delta", "content": chunk})
 
-            with session_lock:
-                # 重新读取锁内最新 memory，避免覆盖流式期间并发保存的检索范围（PATCH /scope）。
-                live_session = self.session_store.ensure_session(sessions, session_id)
-                latest_memory = normalize_session_memory(
-                    (live_session.get("meta") or {}).get("memory")
-                )
-                updated_memory = update_session_memory(
-                    latest_memory,
-                    question=message,
-                    answer=assistant_full,
-                    sources=reference_sources,
-                    scope=scope if retrieval_mode == "kb" else None,
+            mode_spec = default_mode_registry.get(effective_mode_id)
+            rag_trajectory: list[dict[str, Any]] = []
+            if mode_spec is None or mode_spec.supports_trajectory:
+                rag_trajectory = self._build_kb_trajectory(
+                    intent=intent,
+                    planned_queries=planned_queries,
+                    reference_sources=reference_sources,
                     abstained=abstained,
-                )
-                final_history = self.session_store.store_chat_turn(
-                    sessions,
-                    session_id,
-                    message,
-                    assistant_full,
-                    sources=reference_sources,
-                    images=reference_images,
-                    memory=updated_memory,
+                    abstain_reason=abstain_reason,
+                    retrieval_trail=retrieval_trail,
                 )
 
-            background_tasks.add_task(
-                self._background_compress,
-                model,
-                sessions,
-                session_lock,
-                final_history,
-                latest_summary,
-                session_id,
-                self.session_store,
+            self._commit_turn(
+                model=model,
+                sessions=sessions,
+                session_lock=session_lock,
+                background_tasks=background_tasks,
+                session_id=session_id,
+                message=message,
+                answer=assistant_full,
+                latest_summary=latest_summary,
+                memory_snapshot=memory_snapshot,
+                sources=reference_sources,
+                images=reference_images,
+                scope=scope if retrieval_mode == "kb" else None,
+                abstained=abstained,
+                trajectory=rag_trajectory,
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
+                refresh_live_memory=True,
             )
             self._log(
                 "info",
@@ -560,7 +867,12 @@ class ChatService:
                 "query_id": query_id,
                 "intent": intent,
                 "retrieval_mode": retrieval_mode,
+                "mode_id": effective_mode_id,
             }
+            if active_skill_id:
+                done_payload["skill_id"] = active_skill_id
+            if rag_trajectory:
+                done_payload["trajectory"] = rag_trajectory
             if attachment:
                 done_payload["attachment_mode"] = True
                 done_payload["attachment"] = {
@@ -586,23 +898,14 @@ class ChatService:
         except Exception as exc:
             logger.exception(exc)
             error_msg, error_code = self._classify_error(exc)
-            self._log(
-                "error",
-                "chat_stream_error",
+            yield from self._emit_error(
                 session_id=session_id,
                 query_id=query_id,
                 intent=intent,
+                mode_id=effective_mode_id,
                 error_code=error_code,
-                error_message=error_msg,
-            )
-            yield self._sse(
-                {
-                    "type": "error",
-                    "message": error_msg,
-                    "error_code": error_code,
-                    "query_id": query_id,
-                    "intent": intent,
-                }
+                error_msg=error_msg,
+                emit_start=False,
             )
 
     # 认证类错误的特征子串（常见于 OpenAI 兼容 API 的 401 返回）。
@@ -650,3 +953,116 @@ class ChatService:
         if os.getenv("CHATSR_DEV_MODE", "0") == "1":
             return f"处理请求时发生错误: {exc}", "INTERNAL_ERROR"
         return "处理请求时发生错误", "INTERNAL_ERROR"
+
+    _INTENT_LABELS = {
+        "fact_qa": "事实精查",
+        "general_overview": "主题概述",
+        "document_overview": "整篇总结",
+        "unknown": "通用检索",
+    }
+    _STRATEGY_LABELS = {
+        "document_overview": "整篇概述",
+        "general_overview": "主题概述",
+        "fact_lookup": "精准事实定位",
+        "method_mechanism": "方法与机制",
+        "experiment_results": "实验结果",
+        "cross_paper_comparison": "跨文献对比",
+        "survey_lineage": "综述脉络",
+        "gap_analysis": "研究空白",
+        "follow_up": "上下文追问",
+        "attachment": "附件摘录",
+        "hybrid_fallback": "混合检索回退",
+    }
+    _SLOT_LABELS = {
+        "answer_fact": "核心事实",
+        "aspect": "对比维度",
+        "attachment_evidence": "附件证据",
+        "concept": "核心概念",
+        "coverage": "覆盖面",
+        "dataset": "数据集",
+        "gap": "研究空白",
+        "limitation": "局限性",
+        "lineage": "演进脉络",
+        "method_steps": "方法步骤",
+        "metric": "评价指标",
+        "overview": "总体概述",
+        "per_paper": "单篇覆盖",
+        "result": "实验结果",
+        "slot_fill": "关键证据",
+        "source_quote": "原文引证",
+        "structure": "结构组成",
+    }
+
+    @classmethod
+    def _build_kb_trajectory(
+        cls,
+        *,
+        intent: str,
+        planned_queries: list[str] | None,
+        reference_sources: list[dict[str, Any]],
+        abstained: bool,
+        abstain_reason: str,
+        retrieval_trail: dict[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        """把真实编排状态机记录转为前端可折叠轨迹步骤。"""
+        trail = retrieval_trail or {}
+        resolved_intent = str(trail.get("intent") or intent or "unknown")
+        intent_cn = cls._INTENT_LABELS.get(resolved_intent, resolved_intent)
+        strategy_id = str(trail.get("strategy_id") or "")
+        strategy_cn = cls._STRATEGY_LABELS.get(strategy_id, strategy_id)
+        queries = trail.get("sub_queries") or planned_queries or []
+
+        steps: list[dict[str, Any]] = []
+        route_parts = [f"策略：{strategy_cn}"] if strategy_cn else []
+        if queries:
+            route_parts.append("子查询：" + " / ".join(str(q) for q in queries[:3]))
+        steps.append(
+            {
+                "kind": "outline",
+                "label": f"意图路由：{intent_cn}",
+                "detail": " · ".join(route_parts) or "混合检索（稠密 + FTS5 + 重排）",
+                "status": "ok",
+            }
+        )
+
+        retries = int(trail.get("retries") or 0)
+        if retries > 0:
+            missing = trail.get("missing_slots") or []
+            slot_names = list(
+                dict.fromkeys(cls._SLOT_LABELS.get(str(s), "关键证据点") for s in missing[:3])
+            )
+            missing_text = f"，补全维度：{' / '.join(slot_names)}" if slot_names else ""
+            steps.append(
+                {
+                    "kind": "gate",
+                    "label": f"证据不足触发二次检索（重试 {retries} 次）",
+                    "detail": f"充分度 {trail.get('sufficiency', 0.0)}{missing_text}",
+                    "status": "warn",
+                }
+            )
+
+        ref_count = len(reference_sources)
+        if abstained:
+            steps.append(
+                {
+                    "kind": "verify",
+                    "label": "证据召回与引用核验",
+                    "detail": f"未找到足够证据（{abstain_reason or 'no_evidence'}），已拒答",
+                    "status": "warn",
+                }
+            )
+        else:
+            suf_note = (
+                f" · 充分度 {trail.get('sufficiency')}"
+                if trail and "sufficiency" in trail and trail.get("strategy_id") != "hybrid_fallback"
+                else ""
+            )
+            steps.append(
+                {
+                    "kind": "verify",
+                    "label": "证据召回与引用核验",
+                    "detail": f"命中 {ref_count} 条可溯源片段{suf_note}",
+                    "status": "ok",
+                }
+            )
+        return steps

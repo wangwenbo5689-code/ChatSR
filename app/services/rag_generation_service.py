@@ -2,7 +2,6 @@ import json
 import os
 import re
 
-from langchain_core.messages import SystemMessage
 from loguru import logger
 
 from app.api.route_utils import clamp_generation_params
@@ -12,7 +11,14 @@ from app.core.rag_defaults import (
     DEFAULT_MAX_NEW_TOKENS,
     DEFAULT_TEMPERATURE,
 )
-from app.core.rag_prompts import DIRECT_ANSWER_SYSTEM_PROMPT
+from app.core.rag_history_manager import RagHistoryManager
+from app.core.rag_prompts import (
+    DIRECT_ANSWER_STATIC_SYSTEM_PROMPT,
+    DIRECT_ANSWER_USER_CONTEXT_TEMPLATE,
+    PROMPT_TEMPLATE,
+    RAG_SYSTEM_INSTRUCTIONS,
+)
+from app.core.skill_registry import append_skill_prompt
 from app.services.rag_retrieval_service import DocumentSelectionRequiredError
 
 DEFAULT_MAX_LENGTH = DEFAULT_MAX_NEW_TOKENS
@@ -483,9 +489,20 @@ class RagGenerationService:
             temperature=temperature,
             limits=getattr(self.rag, "generation_limits", {}),
         )
-        messages = self.rag._get_chat_input(history=history, history_summary=history_summary)
-        if system_prompt:
-            messages.insert(0, SystemMessage(content=str(system_prompt)))
+        effective_system_prompt = system_prompt
+        if (
+            effective_system_prompt is None
+            and getattr(self.rag, "prompt_template", None) == PROMPT_TEMPLATE
+        ):
+            effective_system_prompt = RAG_SYSTEM_INSTRUCTIONS
+        if effective_system_prompt:
+            messages = RagHistoryManager.project_messages(
+                history or [],
+                system_prompt=str(effective_system_prompt),
+                summary=history_summary or "",
+            )
+        else:
+            messages = self.rag._get_chat_input(history=history, history_summary=history_summary)
         bound_llm = self._bind_stream_params(safe_tokens, safe_temp, safe_ctx, repetition_penalty)
         try:
             for chunk in bound_llm.stream(messages):
@@ -505,6 +522,7 @@ class RagGenerationService:
         history=None,
         history_summary=None,
         memory_block: str = "",
+        skill_prompt: str | None = None,
     ):
         """不检索知识库，仅凭会话记忆/历史与模型通用知识流式作答。"""
         history = list(history or [])
@@ -512,18 +530,20 @@ class RagGenerationService:
         if not self.rag.enable_history:
             history, history_summary = [], ""
 
-        system_prompt = DIRECT_ANSWER_SYSTEM_PROMPT.format(
+        user_prompt = DIRECT_ANSWER_USER_CONTEXT_TEMPLATE.format(
             memory_block=(memory_block or "").strip() or "无",
             history_summary=history_summary.strip() or "无",
+            query_str=query,
         )
+        sys_prompt = append_skill_prompt(DIRECT_ANSWER_STATIC_SYSTEM_PROMPT, skill_prompt)
         response = ""
         for chunk in self.stream_generate_answer(
             max_new_tokens=max_length,
             temperature=temperature,
             context_len=context_len,
-            history=history + [[query, ""]],
+            history=history + [[user_prompt, ""]],
             history_summary="",
-            system_prompt=system_prompt,
+            system_prompt=sys_prompt,
         ):
             response += chunk
             yield chunk
@@ -553,6 +573,7 @@ class RagGenerationService:
         memory_block: str = "",
         attachment_context=None,
         direct_answer: bool = False,
+        skill_prompt: str | None = None,
     ):
         history = history or []
         history_summary = history_summary or ""
@@ -566,6 +587,7 @@ class RagGenerationService:
                 history=history,
                 history_summary=history_summary,
                 memory_block=memory_block,
+                skill_prompt=skill_prompt,
             )
             return
 
@@ -616,9 +638,17 @@ class RagGenerationService:
                 "history_summary": history_summary,
                 "abstained": True,
                 "abstain_reason": "no_evidence",
+                "retrieval_trail": (trace_ctx or {}).get("retrieval_trail"),
             }
             return
 
+        static_sys = (
+            RAG_SYSTEM_INSTRUCTIONS
+            if getattr(self.rag, "prompt_template", None) == PROMPT_TEMPLATE
+            else None
+        )
+        if static_sys and skill_prompt:
+            static_sys = append_skill_prompt(static_sys, skill_prompt)
         response = ""
         for chunk in self.stream_generate_answer(
             max_new_tokens=max_length,
@@ -626,6 +656,7 @@ class RagGenerationService:
             context_len=context_len,
             history=model_history,
             history_summary=history_summary,
+            system_prompt=static_sys,
         ):
             response += chunk
             yield chunk
@@ -648,6 +679,7 @@ class RagGenerationService:
             "abstained": False,
             "images": images,
             "sources": reference_sources,
+            "retrieval_trail": (trace_ctx or {}).get("retrieval_trail"),
         }
 
     def predict(

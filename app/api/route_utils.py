@@ -147,3 +147,8 @@ class ChatStreamForm(BaseModel):
         False, description="是否强制触发多文献六维对比 Agent（选中 2-5 篇文献时生效）"
     )
     comparison_aspects_json: str = Field("[]", description="可选：指定对比维度 JSON 数组")
+    skill_id: str | None = Field(None, description="可选：激活的科研写作/审稿技能 ID")
+    kb_source: str = Field(
+        "literature",
+        description="检索数据源：literature（科研文献库）/ personal（个人知识库）/ both（双库联合）",
+    )
