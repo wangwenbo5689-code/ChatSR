@@ -3,7 +3,7 @@
  * 帧格式为 `data: {json}\n\n`，事件类型 progress / start / delta / done / error。
  */
 import type { ComparisonResult } from "./agents";
-import type { ChatAttachmentInfo, ChatImage, ChatSource } from "../types";
+import type { ChatAttachmentInfo, ChatImage, ChatSource, TrajectoryStep } from "../types";
 
 export interface ChatRequest {
   message: string;
@@ -21,10 +21,12 @@ export interface ChatRequest {
   compareMode?: boolean;
   comparisonAspects?: string[];
   attachmentId?: string | null;
+  skillId?: string | null;
+  kbSource?: "literature" | "personal" | "both";
 }
 
 export interface StreamHandlers {
-  onStart?: (event: { query_id: string; intent: string }) => void;
+  onStart?: (event: { query_id: string; intent: string; mode_id?: string; skill_id?: string }) => void;
   /** 精读/对比等长任务在首字前推送的阶段说明。 */
   onProgress?: (text: string) => void;
   /** 多文献对比 Agent 秒出的六维证据矩阵。 */
@@ -34,10 +36,13 @@ export interface StreamHandlers {
     abstained?: boolean;
     abstain_reason?: string;
     intent?: string;
+    mode_id?: string;
+    skill_id?: string;
     images?: ChatImage[];
     sources?: ChatSource[];
     followups?: string[];
     comparison?: ComparisonResult;
+    trajectory?: TrajectoryStep[];
   }) => void;
   onError: (message: string) => void;
 }
@@ -61,6 +66,8 @@ export function buildChatForm(request: ChatRequest): FormData {
     form.append("comparison_aspects_json", JSON.stringify(request.comparisonAspects));
   }
   if (request.attachmentId) form.append("attachment_id", request.attachmentId);
+  if (request.skillId) form.append("skill_id", request.skillId);
+  if (request.kbSource) form.append("kb_source", request.kbSource);
   return form;
 }
 

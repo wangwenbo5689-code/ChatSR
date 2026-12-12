@@ -21,9 +21,11 @@ import {
 } from "@heroicons/vue/24/outline";
 
 import ChatBubble from "../components/ChatBubble.vue";
+import InfoTip from "../components/InfoTip.vue";
 import PdfEvidenceViewer from "../components/PdfEvidenceViewer.vue";
 import { refreshSessions } from "../bootstrap";
 import { deleteChatAttachment, streamChat, uploadChatAttachment } from "../api/chat";
+import { fetchSkills } from "../api/system";
 import { createSession, deleteSessionTurn } from "../api/sessions";
 import { composerDrafts, persistComposerDrafts } from "../lib/drafts";
 import { renderMarkdownCached } from "../lib/markdown";
@@ -116,6 +118,24 @@ const attachment = ref<ChatAttachmentInfo | null>(null);
 const attachmentInput = ref<HTMLInputElement | null>(null);
 const attachmentUploading = ref(false);
 const attachmentClearing = ref(false);
+const availableSkills = computed(() => ui.skills);
+const selectedSkillId = ref<string | null>(null);
+const kbSource = ref<"literature" | "personal" | "both">("literature");
+const kbSourceLabel = computed(() =>
+  kbSource.value === "personal" ? "个人库" : kbSource.value === "both" ? "双库" : "",
+);
+function selectKbSource(next: "literature" | "personal" | "both") {
+  kbSource.value = next;
+  if (!ui.kbRetrievalEnabled) ui.kbRetrievalEnabled = true;
+  modeMenuOpen.value = false;
+}
+const selectedSkill = computed(
+  () => availableSkills.value.find((s) => s.id === selectedSkillId.value) ?? null,
+);
+function toggleSkill(skillId: string) {
+  selectedSkillId.value = selectedSkillId.value === skillId ? null : skillId;
+  modeMenuOpen.value = false;
+}
 const scrollEl = ref<HTMLElement | null>(null);
 const sourceDrawerVisible = ref(false);
 const activeSource = ref<ChatSource | null>(null);
@@ -423,8 +443,18 @@ async function send(options?: { compareMode?: boolean; promptOverride?: string }
         deepMode: currentAttachment || !ui.kbRetrievalEnabled || compareMode ? false : ui.deepMode,
         compareMode: currentAttachment || !ui.kbRetrievalEnabled ? false : compareMode,
         attachmentId: currentAttachment?.id ?? null,
+        skillId: selectedSkillId.value,
+        kbSource: kbSource.value,
       },
       {
+        onStart: (event) => {
+          if (event.mode_id) {
+            assistant.mode_id = event.mode_id;
+          }
+          if (event.skill_id) {
+            assistant.skill_id = event.skill_id;
+          }
+        },
         onProgress: (text) => {
           assistant.status = text;
         },
@@ -441,8 +471,17 @@ async function send(options?: { compareMode?: boolean; promptOverride?: string }
         onDone: (event) => {
           assistant.pending = false;
           assistant.status = undefined;
+          if (event.mode_id) {
+            assistant.mode_id = event.mode_id;
+          }
+          if (event.skill_id) {
+            assistant.skill_id = event.skill_id;
+          }
           if (event.comparison) {
             assistant.comparison = event.comparison;
+          }
+          if (event.trajectory?.length) {
+            assistant.trajectory = event.trajectory;
           }
           if (event.images?.length) {
             assistant.images = event.images;
@@ -578,6 +617,13 @@ onMounted(async () => {
   await nextTick();
   syncTextareaHeight();
   scrollToBottom(true);
+  fetchSkills()
+    .then((res) => {
+      ui.skills = res.skills || [];
+    })
+    .catch(() => {
+      ui.skills = [];
+    });
 });
 
 onActivated(() => {
@@ -630,7 +676,8 @@ onBeforeUnmount(() => {
         </div>
         <h2 class="hero-greeting">你好，今天想研读哪篇论文？</h2>
         <p class="hero-sub">
-          已索引 {{ ui.status.corpusCount }} 篇文献 · {{ ui.status.chunkCount }} 个语义片段，所有回答均可一键溯源至 PDF 原文页。
+          <span>已索引 {{ ui.status.corpusCount }} 篇文献 · {{ ui.status.chunkCount }} 个片段</span>
+          <InfoTip text="所有回答均可点击引用编号，一键溯源至 PDF 原文页。" />
         </p>
       </section>
 
@@ -743,10 +790,8 @@ onBeforeUnmount(() => {
               @click="selectMode('kb')"
             >
               <BookOpenIcon class="ow-icon ow-icon-sm popover-icon" aria-hidden="true" />
-              <span class="popover-copy">
-                <span class="popover-label">知识库问答</span>
-                <span class="popover-sub">检索本地文献并溯源页码</span>
-              </span>
+              <span class="popover-label">知识库问答</span>
+              <InfoTip text="检索本地文献并溯源页码" placement="right" />
               <span
                 v-if="ui.kbRetrievalEnabled && !ui.deepMode"
                 class="popover-dot"
@@ -762,10 +807,8 @@ onBeforeUnmount(() => {
               @click="selectMode('deep')"
             >
               <SparklesIcon class="ow-icon ow-icon-sm popover-icon" aria-hidden="true" />
-              <span class="popover-copy">
-                <span class="popover-label">深度推导</span>
-                <span class="popover-sub">Agent 多步精读公式与章节</span>
-              </span>
+              <span class="popover-label">深度推导</span>
+              <InfoTip text="Agent 多步精读公式与章节" placement="right" />
               <span
                 v-if="ui.kbRetrievalEnabled && ui.deepMode"
                 class="popover-dot"
@@ -781,12 +824,72 @@ onBeforeUnmount(() => {
               @click="selectMode('plain')"
             >
               <ChatBubbleLeftRightIcon class="ow-icon ow-icon-sm popover-icon" aria-hidden="true" />
-              <span class="popover-copy">
-                <span class="popover-label">纯模型对话</span>
-                <span class="popover-sub">不检索文献库，直接对话</span>
-              </span>
+              <span class="popover-label">纯模型对话</span>
+              <InfoTip text="不检索文献库，直接对话" placement="right" />
               <span v-if="!ui.kbRetrievalEnabled" class="popover-dot" aria-hidden="true"></span>
             </button>
+
+            <div class="popover-divider" role="separator"></div>
+            <div class="popover-section-title">检索数据源</div>
+            <button
+              type="button"
+              class="popover-item"
+              role="menuitemradio"
+              :aria-checked="kbSource === 'literature'"
+              @click="selectKbSource('literature')"
+            >
+              <BookOpenIcon class="ow-icon ow-icon-sm popover-icon" aria-hidden="true" />
+              <span class="popover-label">仅科研文献库</span>
+              <InfoTip text="检索学术论文与精读证据库" placement="right" />
+              <span v-if="kbSource === 'literature'" class="popover-dot" aria-hidden="true"></span>
+            </button>
+            <button
+              type="button"
+              class="popover-item"
+              role="menuitemradio"
+              :aria-checked="kbSource === 'personal'"
+              @click="selectKbSource('personal')"
+            >
+              <DocumentTextIcon class="ow-icon ow-icon-sm popover-icon" aria-hidden="true" />
+              <span class="popover-label">仅个人知识库</span>
+              <InfoTip text="检索你的笔记、文稿与个人资料" placement="right" />
+              <span v-if="kbSource === 'personal'" class="popover-dot" aria-hidden="true"></span>
+            </button>
+            <button
+              type="button"
+              class="popover-item"
+              role="menuitemradio"
+              :aria-checked="kbSource === 'both'"
+              @click="selectKbSource('both')"
+            >
+              <SparklesIcon class="ow-icon ow-icon-sm popover-icon" aria-hidden="true" />
+              <span class="popover-label">双库联合检索</span>
+              <InfoTip text="结合论文库与个人笔记综合回答" placement="right" />
+              <span v-if="kbSource === 'both'" class="popover-dot" aria-hidden="true"></span>
+            </button>
+
+            <template v-if="availableSkills.length">
+              <div class="popover-divider" role="separator"></div>
+              <div class="popover-section-title">CCF-A 科研技能（可选）</div>
+              <button
+                v-for="skill in availableSkills"
+                :key="skill.id"
+                type="button"
+                class="popover-item"
+                role="menuitemradio"
+                :aria-checked="selectedSkillId === skill.id"
+                @click="toggleSkill(skill.id)"
+              >
+                <SparklesIcon class="ow-icon ow-icon-sm popover-icon" aria-hidden="true" />
+                <span class="popover-label">{{ skill.short_label }}</span>
+                <InfoTip v-if="skill.description" :text="skill.description" placement="right" />
+                <span
+                  v-if="selectedSkillId === skill.id"
+                  class="popover-dot"
+                  aria-hidden="true"
+                ></span>
+              </button>
+            </template>
 
             <template v-if="canQuickCompare">
               <div class="popover-divider" role="separator"></div>
@@ -809,7 +912,10 @@ onBeforeUnmount(() => {
               </span>
               <div class="attachment-text">
                 <p class="attachment-name">{{ attachment.filename }}</p>
-                <p class="attachment-meta">{{ attachmentMeta }} · 本轮仅解析该附件，不检索知识库</p>
+                <p class="attachment-meta">
+                  <span>{{ attachmentMeta }}</span>
+                  <InfoTip text="本轮仅解析该附件，不检索知识库" />
+                </p>
               </div>
               <button
                 class="attachment-remove"
@@ -858,7 +964,9 @@ onBeforeUnmount(() => {
                   title="切换问答模式"
                   @click="toggleModeMenu"
                 >
-                  <span>{{ activeModeLabel }}</span>
+                  <span>
+                    {{ activeModeLabel }}{{ kbSourceLabel ? ` · ${kbSourceLabel}` : "" }}{{ selectedSkill ? ` · ${selectedSkill.short_label}` : "" }}
+                  </span>
                   <ChevronDownIcon v-if="!attachment" class="ow-icon ow-icon-xs" aria-hidden="true" />
                 </button>
 
@@ -878,10 +986,6 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
-
-        <p v-if="ui.messages.length" class="composer-disclaimer">
-          回答基于本地文献库检索生成，点击引用编号可直接在 PDF 原文中核验。
-        </p>
       </footer>
 
       <!-- 空态：推荐问题卡片置在输入框下方 -->
@@ -1381,6 +1485,16 @@ onBeforeUnmount(() => {
 .mode-popover {
   right: 48px;
   min-width: 268px;
+  max-height: min(460px, 70vh);
+  overflow-y: auto;
+}
+
+.popover-section-title {
+  padding: 6px 14px 2px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--chatsr-muted);
+  letter-spacing: 0.02em;
 }
 
 @keyframes popover-in {

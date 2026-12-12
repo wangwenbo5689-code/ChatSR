@@ -40,6 +40,7 @@ import {
   dedupeEnrich,
   deleteDocument,
   exportKb,
+  fetchBibtex,
   fetchDocument,
   fetchDocuments,
   fetchIndexReport,
@@ -50,6 +51,9 @@ import {
   updateDocument,
 } from "../api/kb";
 import type { KbDocument, KbSection } from "../api/kb";
+import InfoTip from "../components/InfoTip.vue";
+import PageHeader from "../components/PageHeader.vue";
+import { copyToClipboard, downloadTextFile } from "../lib/clipboard";
 import { refreshStatus } from "../bootstrap";
 import { formatBytes, formatTime } from "../state";
 import type { KbOverview } from "../types";
@@ -69,6 +73,7 @@ const isNarrow = computed(() => viewportWidth.value < 760);
 const exportOptions = [
   { label: "导出 CSV 清单", key: "csv" },
   { label: "导出 JSON 清单", key: "json" },
+  { label: "导出 BibTeX (.bib)", key: "bibtex" },
 ];
 
 const query = reactive({
@@ -614,8 +619,42 @@ async function doExport(format: "csv" | "json") {
   }
 }
 
+async function doExportBibtex() {
+  try {
+    const res = await fetchBibtex();
+    if (!res.bibtex) {
+      messageApi.warning("知识库暂无可导出的文献");
+      return;
+    }
+    downloadTextFile("chatsr-literature.bib", res.bibtex, "application/x-bibtex;charset=utf-8");
+    const copied = await copyToClipboard(res.bibtex);
+    messageApi.success(
+      copied ? `已导出并复制 ${res.count} 篇文献的 BibTeX` : `已导出 ${res.count} 篇文献的 BibTeX`,
+    );
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "导出 BibTeX 失败");
+  }
+}
+
+async function copyActiveBibtex() {
+  if (!detail.value) return;
+  try {
+    const res = await fetchBibtex([detail.value.doc_id]);
+    if (!res.bibtex) {
+      messageApi.warning("未能生成该文献的 BibTeX");
+      return;
+    }
+    const ok = await copyToClipboard(res.bibtex);
+    if (ok) messageApi.success("已复制该文献的 BibTeX");
+    else messageApi.error("复制失败");
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "复制 BibTeX 失败");
+  }
+}
+
 function onExportSelect(key: string | number) {
   if (key === "csv" || key === "json") void doExport(key);
+  else if (key === "bibtex") void doExportBibtex();
 }
 
 async function handleUpload(options: UploadCustomRequestOptions) {
@@ -661,18 +700,13 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page kb-page">
-    <div class="page-head">
-      <div class="page-heading">
-        <p class="page-kicker">
-          <BookOpenIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-          LIBRARY · 本地文献库
-        </p>
-        <h1 class="page-title">文献库</h1>
-        <p class="page-desc">
-          上传、索引与元数据维护都集中在这里。检索链路只使用「已索引」文献，上传后会自动解析、切分并建立索引。
-        </p>
-      </div>
-      <div class="head-buttons">
+    <PageHeader
+      :icon="BookOpenIcon"
+      kicker="LIBRARY · 本地文献库"
+      title="文献库"
+      tip="集中管理文献上传、索引与元数据。检索链路仅使用「已索引」文献，上传后将自动解析、切分并建立索引。"
+    >
+      <template #actions>
         <NButton class="head-btn" size="small" secondary :loading="loading" @click="refreshAll">
           <template #icon><ArrowPathIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
           刷新
@@ -709,8 +743,8 @@ onBeforeUnmount(() => {
             导出
           </NButton>
         </NDropdown>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <NCard size="small" class="ingest-card">
       <div class="ingest-grid">
@@ -721,11 +755,9 @@ onBeforeUnmount(() => {
           <div class="ingest-text">
             <div class="ingest-title-row">
               <span class="ingest-title">导入文献</span>
+              <InfoTip text="把新论文加入本地语料库，后台自动解析、切分并建立索引，完成后可直接在问答页引用。" />
               <span v-if="uploadCount" class="ingest-state">正在解析并建立索引…</span>
             </div>
-            <p class="ingest-desc">
-              把新论文加入本地语料库。解析、切分和索引在后台完成，完成后可直接在问答页引用。
-            </p>
             <div class="ingest-formats">
               <span>PDF</span>
               <span>DOCX</span>
@@ -750,7 +782,7 @@ onBeforeUnmount(() => {
                   <span class="ingest-drop-title">
                     拖入文献，或<strong>选择本地文件</strong>
                   </span>
-                  <span class="ingest-drop-hint">PDF / DOCX · 支持多选与文件夹拖入 · 自动重建索引</span>
+                  <span class="ingest-drop-hint">PDF / DOCX · 支持多选与文件夹拖入</span>
                 </span>
               </div>
             </NUploadDragger>
@@ -803,8 +835,8 @@ onBeforeUnmount(() => {
                 <TableCellsIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
                 <span class="card-title">文献清单</span>
                 <span class="table-count">{{ total }} 篇</span>
+                <InfoTip text="点击任意行查看元数据、章节结构与重建索引" />
               </div>
-              <span class="table-hint">点击任意行查看元数据、章节与重建索引</span>
             </div>
           </template>
 
@@ -974,6 +1006,7 @@ onBeforeUnmount(() => {
                 <span>同时删除源文件</span>
               </label>
               <div class="footer-actions">
+                <NButton size="tiny" quaternary @click="copyActiveBibtex">复制 BibTeX</NButton>
                 <NButton size="tiny" type="error" ghost @click="confirmDelete">删除</NButton>
                 <NButton size="tiny" @click="reindex">重建索引</NButton>
                 <NButton size="tiny" type="primary" @click="saveMetadata">保存</NButton>

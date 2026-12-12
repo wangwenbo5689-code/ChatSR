@@ -425,6 +425,15 @@ textarea {
 }
 
 .page-heading {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.page-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
   min-width: 0;
 }
 
@@ -478,6 +487,10 @@ textarea {
   align-items: center;
   gap: 8px;
   flex: none;
+}
+
+.head-btn .n-button__content {
+  gap: 6px;
 }
 
 /* Harmonized Naive UI Card & Controls */

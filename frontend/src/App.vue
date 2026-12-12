@@ -7,6 +7,7 @@ import {
   Bars3Icon,
   BookOpenIcon,
   CpuChipIcon,
+  FolderOpenIcon,
   PlusIcon,
   XMarkIcon,
 } from "@heroicons/vue/24/outline";
@@ -20,11 +21,13 @@ import type { PageKey } from "./state";
 
 // 问答页是首屏，保持同步加载；其余页面按需拉取，避免首屏打进全部页面代码。
 const KbPage = defineAsyncComponent(() => import("./pages/KbPage.vue"));
+const PersonalKbPage = defineAsyncComponent(() => import("./pages/PersonalKbPage.vue"));
 const LlmSettingsPage = defineAsyncComponent(() => import("./pages/LlmSettingsPage.vue"));
 const SettingsPage = defineAsyncComponent(() => import("./pages/SettingsPage.vue"));
 
 const navItems: { key: PageKey; label: string; icon: Component }[] = [
   { key: "kb", label: "文献库", icon: BookOpenIcon },
+  { key: "personal_kb", label: "个人知识库", icon: FolderOpenIcon },
   { key: "settings", label: "检索配置", icon: AdjustmentsHorizontalIcon },
   { key: "llm", label: "模型 API 设置", icon: CpuChipIcon },
 ];
@@ -226,6 +229,7 @@ watch(
               <SettingsPage v-if="ui.page === 'settings'" />
               <LlmSettingsPage v-else-if="ui.page === 'llm'" />
               <KbPage v-else-if="ui.page === 'kb'" />
+              <PersonalKbPage v-else-if="ui.page === 'personal_kb'" />
             </div>
           </main>
         </div>

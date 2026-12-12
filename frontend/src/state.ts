@@ -7,9 +7,10 @@ import type {
   SessionItem,
   SessionMemory,
 } from "./types";
-import type { GenerationLimits } from "./api/system";
+import type { AcademicSkill, GenerationLimits } from "./api/system";
 
-export type PageKey = "chat" | "settings" | "llm" | "kb";
+const PAGES = ["chat", "settings", "llm", "kb", "personal_kb"] as const;
+export type PageKey = (typeof PAGES)[number];
 
 export interface UiStatus {
   modelLoaded: boolean;
@@ -37,6 +38,7 @@ interface UiState {
   contextLen: number;
   temperature: number;
   limits: GenerationLimits | null;
+  skills: AcademicSkill[];
   streaming: boolean;
   sidebarCollapsed: boolean;
   mobileSidebarOpen: boolean;
@@ -78,10 +80,11 @@ export const ui = reactive<UiState>({
   favoriteOnly: false,
   kbRetrievalEnabled: saved.kbRetrievalEnabled ?? true,
   deepMode: false,
-  maxLength: saved.maxLength ?? 1024,
-  contextLen: saved.contextLen ?? 10240,
+  maxLength: saved.maxLength ?? 4096,
+  contextLen: saved.contextLen ?? 32768,
   temperature: saved.temperature ?? 0.3,
   limits: null,
+  skills: [],
   streaming: false,
   sidebarCollapsed: false,
   mobileSidebarOpen: false,
@@ -142,11 +145,9 @@ export function hasScopeFilter(): boolean {
   return scopeTags().length > 0 || ui.yearFrom !== null || ui.yearTo !== null || ui.favoriteOnly;
 }
 
-const PAGES: PageKey[] = ["chat", "settings", "llm", "kb"];
-
 export function currentPageFromHash(): PageKey {
   const hash = window.location.hash.replace(/^#\/?/, "").split("?")[0];
-  return (PAGES as string[]).includes(hash) ? (hash as PageKey) : "chat";
+  return (PAGES as readonly string[]).includes(hash) ? (hash as PageKey) : "chat";
 }
 
 export function navigate(page: PageKey): void {

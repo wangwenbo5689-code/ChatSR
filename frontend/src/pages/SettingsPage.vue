@@ -4,7 +4,6 @@ import {
   NCard,
   NCheckbox,
   NDataTable,
-  NEllipsis,
   NEmpty,
   NInput,
   NInputNumber,
@@ -29,11 +28,34 @@ import {
 import { fetchCorpusFiles } from "../api/corpus";
 import { fetchDocuments } from "../api/kb";
 import { loadSession, saveSessionScope, createSession } from "../api/sessions";
+import { fetchMcpInfo, type McpServerInfo } from "../api/system";
+import InfoTip from "../components/InfoTip.vue";
+import PageHeader from "../components/PageHeader.vue";
+import { copyToClipboard } from "../lib/clipboard";
 import { loadGenerationLimits, refreshSessions } from "../bootstrap";
 import { navigate, persistSettings, resetScopeToDefault, scopeTags, ui } from "../state";
 import type { SessionScopeMemory } from "../types";
 
 const messageApi = useMessage();
+const mcpInfo = ref<McpServerInfo | null>(null);
+async function copyMcpConfig(mode: "http" | "stdio") {
+  const endpoint = mcpInfo.value?.endpoint || "http://127.0.0.1:8000/mcp";
+  const cfg =
+    mode === "http"
+      ? { mcpServers: { chatsr: { type: "http", url: endpoint } } }
+      : {
+          mcpServers: {
+            chatsr: {
+              command: "python",
+              args: ["scripts/chatsr_mcp_stdio.py"],
+              env: { CHATSR_MCP_URL: endpoint },
+            },
+          },
+        };
+  const ok = await copyToClipboard(JSON.stringify(cfg, null, 2));
+  if (ok) messageApi.success(mode === "http" ? "已复制 Streamable HTTP MCP 配置" : "已复制 Stdio 桥接 MCP 配置");
+  else messageApi.error("复制失败");
+}
 const keyword = ref("");
 const docLoading = ref(false);
 const docMeta = ref<
@@ -356,6 +378,13 @@ watch(
 );
 
 onMounted(async () => {
+  fetchMcpInfo()
+    .then((info) => {
+      mcpInfo.value = info;
+    })
+    .catch(() => {
+      mcpInfo.value = null;
+    });
   if (!ui.docs.length) await reloadDocs();
   else await loadDocMeta();
   if (!ui.limits) await loadGenerationLimits();
@@ -400,30 +429,27 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="page settings-page">
-    <div class="page-head">
-      <div class="page-heading">
-        <p class="page-kicker">
-          <AdjustmentsHorizontalIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-          SESSION SCOPE · 会话级检索
-        </p>
-        <div class="title-row">
-          <h1 class="page-title">检索配置</h1>
-          <div class="session-badge" :class="{ 'session-badge--empty': !editingSessionId }">
-            <ChatBubbleLeftRightIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-            <span class="session-badge-label">正在修改会话</span>
-            <span class="session-badge-title">{{ editingTitle }}</span>
-            <span v-if="editingSessionShortId" class="session-badge-id">#{{ editingSessionShortId }}</span>
-          </div>
+    <PageHeader
+      :icon="AdjustmentsHorizontalIcon"
+      kicker="SESSION SCOPE · 会话级检索"
+      title="检索配置"
+      :tip="`仅作用于会话「${editingTitle}」：文档勾选决定召回范围，标签 / 年份 / 收藏在检索前做元数据过滤；修改会自动保存到该会话。`"
+    >
+      <template #title-extra>
+        <div class="session-badge" :class="{ 'session-badge--empty': !editingSessionId }">
+          <ChatBubbleLeftRightIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+          <span class="session-badge-label">正在修改会话</span>
+          <span class="session-badge-title">{{ editingTitle }}</span>
+          <span v-if="editingSessionShortId" class="session-badge-id">#{{ editingSessionShortId }}</span>
         </div>
-        <NEllipsis class="page-desc scope-desc" :line-clamp="1" tooltip>
-          仅作用于会话「{{ editingTitle }}」：文档勾选决定召回范围，标签 / 年份 / 收藏在检索前做元数据过滤；修改会自动保存到该会话。
-        </NEllipsis>
-      </div>
-      <NButton class="head-btn" size="small" secondary @click="backToChat">
-        <template #icon><ArrowLeftIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
-        返回问答
-      </NButton>
-    </div>
+      </template>
+      <template #actions>
+        <NButton class="head-btn" size="small" secondary @click="backToChat">
+          <template #icon><ArrowLeftIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
+          返回问答
+        </NButton>
+      </template>
+    </PageHeader>
 
     <div class="config-grid">
       <NCard size="small" class="scope-card">
@@ -431,7 +457,7 @@ onBeforeUnmount(() => {
           <div class="card-head">
             <FunnelIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
             <span class="card-title">检索范围</span>
-            <span class="head-hint">只在这些文献上做检索与引用</span>
+            <InfoTip text="只在这些文献上做检索与引用" />
           </div>
         </template>
         <template #header-extra>
@@ -442,13 +468,15 @@ onBeforeUnmount(() => {
 
         <div class="scope-grid">
           <div class="scope-field scope-field--wide">
-            <label class="field-label">标签</label>
+            <div class="label-with-tip">
+              <label class="field-label">标签</label>
+              <InfoTip text="命中任一标签即可保留；留空表示不按标签过滤。" />
+            </div>
             <NInput
               v-model:value="ui.scopeTagsText"
               size="small"
               placeholder="多个标签用逗号分隔，如 RAG, 检索"
             />
-            <p class="field-hint">命中任一标签即可保留；留空表示不按标签过滤。</p>
           </div>
           <div class="scope-field">
             <label class="field-label">起始年份</label>
@@ -473,9 +501,9 @@ onBeforeUnmount(() => {
             />
           </div>
           <div class="scope-field scope-field--wide scope-switch">
-            <div>
+            <div class="label-with-tip label-with-tip--flush">
               <label class="field-label">仅收藏文献</label>
-              <p class="field-hint">只保留在文献库中标记为收藏的文献。</p>
+              <InfoTip text="只保留在文献库中标记为收藏的文献。" />
             </div>
             <NSwitch v-model:value="ui.favoriteOnly" size="small" />
           </div>
@@ -492,7 +520,7 @@ onBeforeUnmount(() => {
           <div class="card-head">
             <AdjustmentsHorizontalIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
             <span class="card-title">生成参数</span>
-            <span class="head-hint">全局偏好（浏览器本地保存）</span>
+            <InfoTip text="浏览器本地保存的全局偏好，所有会话共享，下一次提问时生效。" />
           </div>
         </template>
         <template #header-extra>
@@ -535,7 +563,6 @@ onBeforeUnmount(() => {
             :step="0.05"
           />
         </div>
-        <p class="params-note">生成参数为浏览器全局偏好，所有会话共享，下一次提问时生效。</p>
       </NCard>
     </div>
 
@@ -547,7 +574,7 @@ onBeforeUnmount(() => {
           <NTag size="small" :bordered="false" :type="ui.selectedPaths.length ? 'success' : 'default'">
             已选 {{ ui.selectedPaths.length }} / {{ ui.docs.length }}
           </NTag>
-          <span class="head-hint">{{ selectionHint }}</span>
+          <InfoTip :text="selectionHint" />
         </div>
       </template>
       <template #header-extra>
@@ -602,6 +629,32 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </NDataTable>
+      </div>
+    </NCard>
+
+    <NCard size="small" class="docs-card">
+      <template #header>
+        <div class="card-head">
+          <AdjustmentsHorizontalIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
+          <span class="card-title">外部 Agent 接入（MCP Server）</span>
+          <NTag size="small" :bordered="false" type="info">
+            {{ mcpInfo?.tools?.length ?? 8 }} 个工具就绪
+          </NTag>
+          <InfoTip text="供 Claude Code / Cursor / Codex 直接检索、精读与对比本地文献库" />
+        </div>
+      </template>
+      <template #header-extra>
+        <div class="toolbar-actions">
+          <NButton size="tiny" secondary @click="copyMcpConfig('http')">复制 HTTP 配置</NButton>
+          <NButton size="tiny" quaternary @click="copyMcpConfig('stdio')">复制 Stdio 桥接配置</NButton>
+        </div>
+      </template>
+      <p class="params-note" style="margin-top: 0">
+        Streamable HTTP 端点：<code>{{ mcpInfo?.endpoint || "http://127.0.0.1:8000/mcp" }}</code>
+        · Stdio 桥接：<code>{{ mcpInfo?.stdio_bridge || "python scripts/chatsr_mcp_stdio.py" }}</code>
+      </p>
+      <div class="tag-cell" style="margin-top: 8px; flex-wrap: wrap; gap: 6px; display: flex">
+        <NTag v-for="t in mcpInfo?.tools || []" :key="t" size="small" :bordered="false">{{ t }}</NTag>
       </div>
     </NCard>
   </div>
@@ -659,6 +712,21 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 3px;
+}
+
+.label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.label-with-tip--flush {
+  margin-bottom: 0;
+}
+
+.label-with-tip .field-label {
+  margin-bottom: 0;
 }
 
 .field-label {
@@ -861,7 +929,22 @@ onBeforeUnmount(() => {
   background: var(--chatsr-surface-muted);
 }
 
-.scope-switch .field-label {
+.scope-switch .label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.label-with-tip--flush {
+  margin-bottom: 0;
+}
+
+.label-with-tip .field-label {
+  margin-bottom: 0;
+}
+
+.field-label {
   margin-bottom: 2px;
 }
 
@@ -875,7 +958,22 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--chatsr-line-soft);
 }
 
-.slider-head .field-label {
+.slider-head .label-with-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.label-with-tip--flush {
+  margin-bottom: 0;
+}
+
+.label-with-tip .field-label {
+  margin-bottom: 0;
+}
+
+.field-label {
   margin-bottom: 0;
 }
 

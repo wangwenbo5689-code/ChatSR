@@ -268,3 +268,28 @@ export function deleteRerankProfile(profileId: string) {
 export function testRerankSettings(payload: RerankSettingsUpdate) {
   return sendJson<LlmConnectionResult>("/api/system/rerank/test", "POST", payload);
 }
+
+export interface AcademicSkill {
+  id: string;
+  name: string;
+  short_label: string;
+  description: string;
+  recommended_modes: string[];
+  temperature_hint: number | null;
+}
+
+export function fetchSkills() {
+  return getJson<{ skills: AcademicSkill[] }>("/api/skills");
+}
+
+export interface McpServerInfo {
+  name: string;
+  transport: string;
+  endpoint: string;
+  stdio_bridge: string;
+  tools: string[];
+}
+
+export function fetchMcpInfo() {
+  return getJson<McpServerInfo>("/mcp/info");
+}

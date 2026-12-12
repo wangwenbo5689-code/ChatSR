@@ -179,3 +179,10 @@ export async function exportKb(format: "csv" | "json") {
   link.click();
   URL.revokeObjectURL(url);
 }
+
+export function fetchBibtex(docHashes?: string[]) {
+  const query = docHashes?.length
+    ? `?doc_hashes=${encodeURIComponent(docHashes.join(","))}`
+    : "";
+  return getJson<{ bibtex: string; count: number }>(`/api/kb/bibtex${query}`);
+}

@@ -53,6 +53,13 @@ export interface ChatMessageAttachment {
   char_count: number;
 }
 
+export interface TrajectoryStep {
+  kind: string;
+  label: string;
+  detail?: string;
+  status?: "ok" | "warn" | "error";
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
@@ -64,6 +71,9 @@ export interface ChatMessage {
   sources?: ChatSource[];
   followups?: string[];
   comparison?: ComparisonResult;
+  trajectory?: TrajectoryStep[];
+  mode_id?: string;
+  skill_id?: string;
   attachment?: ChatMessageAttachment;
 }
 

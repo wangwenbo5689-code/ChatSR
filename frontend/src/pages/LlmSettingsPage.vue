@@ -52,6 +52,8 @@ import type {
   RerankProfile,
   RerankSettings,
 } from "../api/system";
+import InfoTip from "../components/InfoTip.vue";
+import PageHeader from "../components/PageHeader.vue";
 import { formatTime } from "../state";
 
 type ModelTab = "llm" | "embedding" | "rerank";
@@ -775,18 +777,13 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <div class="page-head">
-      <div class="page-heading">
-        <p class="page-kicker">
-          <CpuChipIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-          MODEL RUNTIME · 模型与 API 设置
-        </p>
-        <h1 class="page-title">模型 API 设置</h1>
-        <p class="page-desc">
-          统一管理生成模型（<code>data/settings/llm.json</code>）、嵌入模型与重排模型（<code>data/settings/models.json</code>），均支持连通性测试与运行时热切换。
-        </p>
-      </div>
-      <div class="page-actions">
+    <PageHeader
+      :icon="CpuChipIcon"
+      kicker="MODEL RUNTIME · 模型与 API 设置"
+      title="模型 API 设置"
+      tip="统一管理生成模型（data/settings/llm.json）、嵌入与重排模型（data/settings/models.json），均支持连通性测试与运行时热切换。"
+    >
+      <template #actions>
         <span class="runtime-chip">
           <span class="runtime-dot" :class="{ ok: current?.model_loaded }"></span>
           {{ runningLabel }}
@@ -801,8 +798,8 @@ onMounted(() => {
           <template #icon><ArrowPathIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
           刷新设置
         </NButton>
-      </div>
-    </div>
+      </template>
+    </PageHeader>
 
     <!-- Gemini 风格三模型胶囊切换条 -->
     <div class="model-tabs" role="tablist" aria-label="模型类别">
@@ -851,7 +848,7 @@ onMounted(() => {
             <div class="card-head">
               <CpuChipIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
               <span class="card-title">{{ editingProfile ? "编辑生成模型 API" : "新建生成模型 API" }}</span>
-              <span class="head-hint">{{ formModeHint }}</span>
+              <InfoTip :text="formModeHint" />
             </div>
             <NButton size="small" quaternary @click="closeEditor">
               <template #icon><XMarkIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
@@ -1048,7 +1045,7 @@ onMounted(() => {
             </div>
           </div>
           <div v-else class="profile-empty">
-            还没有保存的配置，点击右上角「新建配置」添加生成模型 API。
+            暂无已保存配置，点击右上角「新建配置」添加。
           </div>
         </NCard>
 
@@ -1060,6 +1057,7 @@ onMounted(() => {
               <NTag size="small" :bordered="false" :type="current?.model_loaded ? 'success' : 'warning'">
                 {{ runningLabel }}
               </NTag>
+              <InfoTip text="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。API Key 不会以明文回传前端；测试连接会实际发起一次短请求，可能产生少量模型调用费用。" />
             </div>
           </template>
 
@@ -1102,10 +1100,6 @@ onMounted(() => {
               </span>
             </div>
           </div>
-
-          <div class="status-note">
-            保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。API Key 不会以明文回传前端；测试连接会实际发起一次短请求，可能产生少量模型调用费用。
-          </div>
         </NCard>
       </div>
     </div>
@@ -1120,7 +1114,7 @@ onMounted(() => {
             <div class="card-head">
               <CircleStackIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
               <span class="card-title">{{ embEditingProfile ? "编辑嵌入模型 API" : "新建嵌入模型 API" }}</span>
-              <span class="head-hint">用于文献入库向量化与语义检索</span>
+              <InfoTip text="用于文献入库向量化与语义检索" />
             </div>
             <NButton size="small" quaternary @click="closeEmbEditor">
               <template #icon><XMarkIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
@@ -1358,7 +1352,7 @@ onMounted(() => {
             </div>
           </div>
           <div v-else class="profile-empty">
-            暂无已保存配置；点击右上角「新建配置」可保存多套嵌入模型随时切换。
+            暂无已保存配置，点击右上角「新建配置」添加。
           </div>
         </NCard>
 
@@ -1374,6 +1368,7 @@ onMounted(() => {
               >
                 {{ embCurrent?.embedding_provider === "api" ? "API 模式" : "本地模式" }}
               </NTag>
+              <InfoTip text="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。切换不同向量维度的嵌入模型后，建议前往「文献库」重建索引。" />
             </div>
           </template>
 
@@ -1427,10 +1422,6 @@ onMounted(() => {
               </span>
             </div>
           </div>
-
-          <div class="status-note">
-            保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。切换不同向量维度的嵌入模型后，建议前往「文献库」重建索引。
-          </div>
         </NCard>
       </div>
     </div>
@@ -1445,7 +1436,7 @@ onMounted(() => {
             <div class="card-head">
               <ArrowsUpDownIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
               <span class="card-title">{{ rerankEditingProfile ? "编辑重排模型 API" : "新建重排模型 API" }}</span>
-              <span class="head-hint">对召回候选做交叉精排与低相关噪声剪枝</span>
+              <InfoTip text="对召回候选做交叉精排与低相关噪声剪枝" />
             </div>
             <NButton size="small" quaternary @click="closeRerankEditor">
               <template #icon><XMarkIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
@@ -1668,7 +1659,7 @@ onMounted(() => {
             </div>
           </div>
           <div v-else class="profile-empty">
-            暂无已保存配置；点击右上角「新建配置」可保存多套重排模型随时切换。
+            暂无已保存配置，点击右上角「新建配置」添加。
           </div>
         </NCard>
 
@@ -1690,6 +1681,7 @@ onMounted(() => {
                       : "本地模式"
                 }}
               </NTag>
+              <InfoTip text="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。重排模型无需重建文献索引，应用后下一轮提问立即生效。" />
             </div>
           </template>
 
@@ -1735,10 +1727,6 @@ onMounted(() => {
                 </span>
               </span>
             </div>
-          </div>
-
-          <div class="status-note">
-            保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。重排模型无需重建文献索引，应用后下一轮提问立即生效。
           </div>
         </NCard>
       </div>
