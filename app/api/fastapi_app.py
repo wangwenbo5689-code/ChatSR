@@ -34,6 +34,8 @@ from app.api.routes import (
     corpus_router,
     embedding_router,
     kb_router,
+    mcp_router,
+    personal_kb_router,
     session_router,
     system_router,
 )
@@ -268,6 +270,8 @@ def create_app(config=None):
     app.include_router(agent_router)
     app.include_router(session_router)
     app.include_router(chat_router)
+    app.include_router(mcp_router)
+    app.include_router(personal_kb_router)
 
     # --------------------------------------------------------
     # 8. 前端托管
