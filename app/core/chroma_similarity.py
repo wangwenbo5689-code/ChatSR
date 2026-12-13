@@ -190,6 +190,11 @@ class ProjectEmbeddingFunction:
                     vectors.extend(self._encode_batch(chunk, "cpu"))
         return vectors
 
+    def embed_query(self, input: list[str] | str) -> list[list[float]]:
+        """兼容 ChromaDB 1.x collection.query(query_texts=...) 调用约定。"""
+        texts = [input] if isinstance(input, str) else list(input)
+        return self(texts)
+
 
 def _same_embedding_model_family(api_model: str, local_path: str) -> bool:
     """只有当本地目录名与 API 模型同名（如 models/bge-m3 ↔ BAAI/bge-m3）时才允许同空间回退，严禁混用不同维度向量空间。"""
@@ -367,6 +372,11 @@ class ApiEmbeddingFunction:
                 logger.warning(f"API Embedding 请求失败 ({exc})，自动回退同模型本地 FP16 编码")
                 return self._get_local_fallback()(cleaned)
             raise
+
+    def embed_query(self, input: list[str] | str) -> list[list[float]]:
+        """兼容 ChromaDB 1.x collection.query(query_texts=...) 调用约定。"""
+        texts = [input] if isinstance(input, str) else list(input)
+        return self(texts)
 
 
 def create_embedding_function(

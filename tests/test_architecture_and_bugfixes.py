@@ -105,6 +105,68 @@ class RetrievalRoutingAndAbstainBugfixTests(unittest.TestCase):
             [],
         )
 
+        # 低分但实体命中区（0.015~0.05）：跨语种/概述问法命中论文标题或核心专名时保留证据
+        soft_grounded = [
+            (_mk_fused("ddpm1", 10.0), 0.04),
+            (_mk_fused("ddpm2", 9.0), 0.02),
+        ]
+        soft_grounded[0][0].result.content = "Denoising Diffusion Probabilistic Models (DDPM) training objective"
+        self.assertEqual(
+            [
+                item.result.id
+                for item in _prune_rerank_noise(
+                    soft_grounded,
+                    is_probability=True,
+                    query="Denoising Diffusion Probabilistic Models 的核心方法是什么？",
+                )
+            ],
+            ["ddpm1", "ddpm2"],
+        )
+        # 同一分数段但实体未命中，或低于 0.015 极低分，仍干净拒答
+        self.assertEqual(
+            _prune_rerank_noise(
+                soft_grounded,
+                is_probability=True,
+                query="AlphaFold 3 的核心方法是什么？",
+            ),
+            [],
+        )
+        ultra_low = [(_mk_fused("u1", 10.0), 0.005)]
+        ultra_low[0][0].result.content = "DDPM"
+        self.assertEqual(
+            _prune_rerank_noise(ultra_low, is_probability=True, query="DDPM"),
+            [],
+        )
+
+        # 灰区候选正文仅为公式/片段，但 file_path/doc_title 命中查询中的论文名时应保留
+        meta_grounded = [(_mk_fused("meta1", 10.0), 0.11)]
+        meta_grounded[0][0].result.content = "L_simple(theta) = E_{t,x0,eps}[||eps - eps_theta||^2]"
+        meta_grounded[0][0].result.metadata = {
+            "file_path": "/corpus/Denoising Diffusion Probabilistic Models.pdf"
+        }
+        self.assertEqual(
+            [
+                item.result.id
+                for item in _prune_rerank_noise(
+                    meta_grounded,
+                    is_probability=True,
+                    query="Denoising Diffusion Probabilistic Models 的训练目标是什么？",
+                )
+            ],
+            ["meta1"],
+        )
+
+    def test_method_mechanism_pipeline_falls_back_to_fact_qa_when_method_sections_empty(self):
+        service = RagRetrievalService(MagicMock())
+        service._run_filtered_pipeline = MagicMock(side_effect=[[], []])
+        service.run_fact_qa_pipeline = MagicMock(return_value=[{"text": "fallback"}])
+
+        result = service.run_method_mechanism_pipeline(["DDPM method"], None)
+
+        self.assertEqual(result, [{"text": "fallback"}])
+        self.assertEqual(service._run_filtered_pipeline.call_count, 2)
+        service.run_fact_qa_pipeline.assert_called_once_with(["DDPM method"], None)
+
     def test_parallel_query_map_preserves_order(self):
         queries = ["q1", "q2", "q3"]
         results = RagRetrievalService._map_queries_parallel(

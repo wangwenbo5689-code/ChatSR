@@ -140,7 +140,9 @@ class KbMaintenanceMixin:
 
     @staticmethod
     def _sync_runtime_indexes(model) -> None:
-        index_service = getattr(model, "_index_service", None)
+        index_service = getattr(model, "index_service", None) or getattr(
+            model, "_index_service", None
+        )
         if index_service is not None:
             index_service.sync_runtime_indexes()
             return
@@ -181,19 +183,36 @@ class KbMaintenanceMixin:
         local_files = self._local_file_map()
         file_name = self._record_file_name(meta)
         path = local_files.get(file_name.lower()) if file_name else None
+        if path is None:
+            for candidate in local_files.values():
+                if self._doc_hash_for_file(candidate) == resolved_id:
+                    path = candidate
+                    file_name = candidate.name
+                    break
 
         with self._lock:
-            known = resolved_id in papers or resolved_id in (self._registry.get("documents") or {})
+            known = (
+                resolved_id in papers
+                or resolved_id in (self._registry.get("documents") or {})
+                or path is not None
+            )
         if not known:
             raise HTTPException(status_code=404, detail="文献不存在")
 
         deleted_vectors: dict[str, int] = {}
-        from app.services.reading_cache import reading_result_cache  # 局部导入避免循环依赖
+        from app.services.reading_cache import (  # 局部导入避免循环依赖
+            comparison_result_cache,
+            reading_memory_cache,
+            reading_result_cache,
+        )
 
         reading_result_cache.invalidate(resolved_id)
-        with rag_lock:
-            deleted_vectors = retriever.delete_document_vectors(resolved_id)
-            self._sync_runtime_indexes(model)
+        reading_memory_cache.invalidate(resolved_id)
+        comparison_result_cache.invalidate(resolved_id)
+        if resolved_id in papers:
+            with rag_lock:
+                deleted_vectors = retriever.delete_document_vectors(resolved_id)
+                self._sync_runtime_indexes(model)
 
         file_deleted = False
         if delete_file and path is not None:
@@ -221,9 +240,39 @@ class KbMaintenanceMixin:
         return {
             "ok": True,
             "doc_id": resolved_id,
+            "file_name": file_name,
             "deleted_vectors": deleted_vectors,
             "deleted_file": file_deleted,
             "removed_metadata": removed_metadata,
+        }
+
+    def batch_delete_documents(
+        self,
+        model,
+        rag_lock,
+        doc_ids: list[str],
+        *,
+        delete_file: bool = False,
+    ) -> dict[str, Any]:
+        """批量删除文献索引及可选的本地源文件。"""
+        unique_ids = list(dict.fromkeys(str(item or "").strip() for item in doc_ids if str(item or "").strip()))
+        deleted_ids: list[str] = []
+        deleted_file_count = 0
+        failed: list[dict[str, str]] = []
+        for doc_id in unique_ids:
+            try:
+                res = self.delete_document(model, rag_lock, doc_id, delete_file=delete_file)
+                deleted_ids.append(res["doc_id"])
+                if res.get("deleted_file"):
+                    deleted_file_count += 1
+            except HTTPException as exc:
+                failed.append({"doc_id": doc_id, "detail": str(exc.detail or "删除失败")})
+        return {
+            "ok": True,
+            "deleted_count": len(deleted_ids),
+            "deleted_file_count": deleted_file_count,
+            "deleted_ids": deleted_ids,
+            "failed": failed,
         }
 
     @staticmethod
@@ -302,7 +351,9 @@ class KbMaintenanceMixin:
                 doc_file=str(path),
                 chunk_items=chunk_items,
             )
-            index_service = getattr(rag, "_index_service", None)
+            index_service = getattr(rag, "index_service", None) or getattr(
+                rag, "_index_service", None
+            )
             if index_service is not None:
                 index_service.merge_corpus_files([str(path)])
             self._sync_runtime_indexes(model)

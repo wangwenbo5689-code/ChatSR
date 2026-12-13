@@ -447,6 +447,36 @@ class ComparisonAgent:
                 )
         return evidence
 
+    @staticmethod
+    def _build_text_evidence(
+        reader: DocumentReader,
+        section: dict[str, Any],
+        snippet: dict[str, Any],
+    ) -> dict[str, Any]:
+        loc_page, loc_bboxes = reader.find_evidence_location(
+            section["section_id"], snippet["text"]
+        )
+        page_start = loc_page or section["page_start"]
+        page_end = loc_page or section["page_end"]
+        return {
+            "doc_hash": reader.doc_hash,
+            "text": snippet["text"],
+            "matched_terms": list(snippet.get("matched") or []),
+            "section_id": section["section_id"],
+            "section_title": section["section_title"],
+            "section_number": section["section_number"],
+            "page_start": page_start,
+            "page_end": page_end,
+            "citation": _citation(
+                reader.title,
+                section["section_title"],
+                page_start or 0,
+                page_end or 0,
+            ),
+            "kind": "text",
+            "bboxes": loc_bboxes,
+        }
+
     def _extract_aspect(
         self,
         reader: DocumentReader,
@@ -474,31 +504,7 @@ class ComparisonAgent:
                     if key in seen:
                         continue
                     seen.add(key)
-                    loc_page, loc_bboxes = reader.find_evidence_location(
-                        section["section_id"], snippet["text"]
-                    )
-                    page_start = loc_page or section["page_start"]
-                    page_end = loc_page or section["page_end"]
-                    evidence.append(
-                        {
-                            "doc_hash": reader.doc_hash,
-                            "text": snippet["text"],
-                            "matched_terms": list(snippet.get("matched") or []),
-                            "section_id": section["section_id"],
-                            "section_title": section["section_title"],
-                            "section_number": section["section_number"],
-                            "page_start": page_start,
-                            "page_end": page_end,
-                            "citation": _citation(
-                                reader.title,
-                                section["section_title"],
-                                page_start or 0,
-                                page_end or 0,
-                            ),
-                            "kind": "text",
-                            "bboxes": loc_bboxes,
-                        }
-                    )
+                    evidence.append(self._build_text_evidence(reader, section, snippet))
                 if len(evidence) >= 2:
                     break
 
@@ -528,35 +534,11 @@ class ComparisonAgent:
                     if key in seen:
                         continue
                     seen.add(key)
-                    loc_page, loc_bboxes = reader.find_evidence_location(
-                        section["section_id"], snippet["text"]
-                    )
-                    page_start = loc_page or section["page_start"]
-                    page_end = loc_page or section["page_end"]
-                    evidence.append(
-                        {
-                            "doc_hash": reader.doc_hash,
-                            "text": snippet["text"],
-                            "matched_terms": list(snippet.get("matched") or []),
-                            "section_id": section["section_id"],
-                            "section_title": section["section_title"],
-                            "section_number": section["section_number"],
-                            "page_start": page_start,
-                            "page_end": page_end,
-                            "citation": _citation(
-                                reader.title,
-                                section["section_title"],
-                                page_start or 0,
-                                page_end or 0,
-                            ),
-                            "kind": "text",
-                            "bboxes": loc_bboxes,
-                        }
-                    )
+                    evidence.append(self._build_text_evidence(reader, section, snippet))
                 if len(evidence) >= 2:
                     break
 
-        if not evidence:
+        if len(evidence) < 2:
             for table in reader.read_table_or_figure(max_items=6).get("tables") or []:
                 snippets = extract_snippets(
                     table["text"],
@@ -567,6 +549,10 @@ class ComparisonAgent:
                     boost_keywords=boost_keywords,
                 )
                 for snippet in snippets:
+                    key = (str(snippet.get("text") or ""), table["section_id"])
+                    if key in seen:
+                        continue
+                    seen.add(key)
                     table_page = table.get("page") or 0
                     evidence.append(
                         {
@@ -739,9 +725,9 @@ class ComparisonAgent:
         ]
         rows: list[dict[str, Any]] = []
         counts = {"supported": 0, "not_reported": 0, "conflict": 0}
-        def _extract_for_reader(args: tuple[DocumentReader, str]) -> tuple[str, dict[str, Any]]:
+        def _extract_for_reader(args: tuple[DocumentReader, str]) -> tuple[str, str, dict[str, Any]]:
             rdr, asp = args
-            return rdr.doc_hash, self._extract_aspect(
+            return rdr.doc_hash, asp, self._extract_aspect(
                 rdr,
                 asp,
                 max_chars_per_section=max_chars_per_section,
@@ -749,12 +735,20 @@ class ComparisonAgent:
                 custom_rule=custom_rules.get(asp),
             )
 
+        tasks = [(r, aspect) for aspect in selected_aspects for r in readers]
+        if len(tasks) > 1:
+            workers = min(8, max(2, len(readers) * 2))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                flat_results = list(pool.map(_extract_for_reader, tasks))
+        else:
+            flat_results = [_extract_for_reader(t) for t in tasks]
+
+        by_aspect: dict[str, dict[str, dict[str, Any]]] = {asp: {} for asp in selected_aspects}
+        for doc_hash, asp, cell in flat_results:
+            by_aspect[asp][doc_hash] = cell
+
         for aspect in selected_aspects:
-            if len(readers) > 1:
-                with ThreadPoolExecutor(max_workers=min(len(readers), 5)) as pool:
-                    extracted = list(pool.map(_extract_for_reader, [(r, aspect) for r in readers]))
-            else:
-                extracted = [_extract_for_reader((r, aspect)) for r in readers]
+            extracted = [(r.doc_hash, by_aspect[aspect][r.doc_hash]) for r in readers]
             cells = []
             for doc_hash, cell in extracted:
                 counts[cell["status"]] += 1

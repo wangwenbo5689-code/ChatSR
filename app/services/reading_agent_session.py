@@ -289,8 +289,19 @@ class _ReadingSession:
         if not hit_aliases:
             return search_out
         read_blocks: list[str] = []
+        probe_tokens = [keyword.lower(), *(t.lower() for t in keyword.split() if len(t) >= 2)]
         for alias in hit_aliases:
-            read_blocks.append(self.read_section(alias, offset=0, limit=per_limit))
+            sec = self._resolve_section(alias)
+            sec_text = str((sec or {}).get("text") or "")
+            sec_lower = sec_text.lower()
+            offset = 0
+            for token in probe_tokens:
+                match_pos = sec_lower.find(token)
+                if match_pos >= 0:
+                    if match_pos >= per_limit - 200:
+                        offset = max(0, match_pos - 300)
+                    break
+            read_blocks.append(self.read_section(alias, offset=offset, limit=per_limit))
             if self.chars_read >= self.char_budget:
                 break
         return f"{search_out}\n\n[自动读取命中章节]\n" + "\n\n".join(read_blocks)

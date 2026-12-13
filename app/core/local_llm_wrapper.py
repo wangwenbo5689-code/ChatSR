@@ -14,6 +14,7 @@ from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from pydantic import ConfigDict
 from transformers import TextIteratorStreamer
 
 from app.core.rag_defaults import (
@@ -38,8 +39,7 @@ class LocalHFChatModel(BaseChatModel):
     repetition_penalty: float = 1.0
     context_len: int = DEFAULT_CONTEXT_LEN
 
-    class Config:
-        arbitrary_types_allowed = True
+    model_config = ConfigDict(arbitrary_types_allowed=True)
 
     @property
     def _llm_type(self) -> str:

@@ -143,6 +143,22 @@ def _extract_distinctive_entities(query: str) -> list[str]:
     return found
 
 
+def _candidate_grounding_text(item: FusedResult) -> str:
+    """拼接候选正文与来源元数据（含文件名、章节路径），用于低置信灰区实体核验。"""
+    meta = item.result.metadata or {}
+    parts = [
+        str(item.result.content or ""),
+        str(meta.get("paper_title") or ""),
+        str(meta.get("doc_title") or ""),
+        str(meta.get("title") or ""),
+        str(meta.get("file_path") or ""),
+        str(meta.get("source") or ""),
+        str(meta.get("section_title") or ""),
+        str(meta.get("section_hierarchy") or ""),
+    ]
+    return " ".join(p for p in parts if p)
+
+
 def _prune_rerank_noise(
     ranked: list[tuple[FusedResult, float]],
     *,
@@ -157,19 +173,27 @@ def _prune_rerank_noise(
     probs = [_to_relevance_prob(raw, is_probability=is_probability) for _, raw in ranked]
     top_prob = max(probs)
     if is_probability and top_prob < abstain_prob_threshold:
-        logger.info(
-            f"API Rerank 最高相关性概率低于硬阈值 (top_prob={top_prob:.4f} < "
-            f"{abstain_prob_threshold})，判定无相关证据"
-        )
-        return []
+        rescued = False
+        if query and top_prob >= 0.015:
+            entities = _extract_distinctive_entities(query)
+            if entities:
+                top_corpus = " ".join(_candidate_grounding_text(item) for item, _ in ranked[:5]).lower()
+                if any(ent in top_corpus for ent in entities):
+                    rescued = True
+                    logger.info(
+                        f"API Rerank 处于低分但实体命中区 (top_prob={top_prob:.4f})，"
+                        f"头部候选命中实体 {entities}，保留候选证据"
+                    )
+        if not rescued:
+            logger.info(
+                f"API Rerank 最高相关性概率低于硬阈值 (top_prob={top_prob:.4f} < "
+                f"{abstain_prob_threshold})，判定无相关证据"
+            )
+            return []
     if is_probability and top_prob < 0.35 and query:
         entities = _extract_distinctive_entities(query)
         if entities:
-            top_corpus = " ".join(
-                f"{item.result.content} {(item.result.metadata or {}).get('paper_title', '')} "
-                f"{(item.result.metadata or {}).get('title', '')}"
-                for item, _ in ranked[:5]
-            ).lower()
+            top_corpus = " ".join(_candidate_grounding_text(item) for item, _ in ranked[:5]).lower()
             if not any(ent in top_corpus for ent in entities):
                 logger.info(
                     f"API Rerank 处于低置信灰区 (top_prob={top_prob:.4f}) 且头部候选完全未命中"

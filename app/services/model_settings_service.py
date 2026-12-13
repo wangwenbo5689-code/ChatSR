@@ -94,6 +94,66 @@ def _settings_mtime_ms() -> int | None:
         return None
 
 
+def _upsert_model_profile(
+    state: dict[str, Any],
+    section: str,
+    profile_id: str,
+    profile_entry: dict[str, Any],
+    settings: dict[str, Any],
+    *,
+    should_apply: bool,
+    error_prefix: str,
+    api_key: str,
+) -> None:
+    profiles_key = f"{section}_profiles"
+    active_key = f"{section}_active_id"
+    profiles = [
+        item for item in (state.get(profiles_key) or []) if item.get("id") != profile_id
+    ]
+    profiles.insert(0, profile_entry)
+    state[profiles_key] = profiles
+    if should_apply:
+        state[section] = settings
+        state[active_key] = profile_id
+    try:
+        save_model_state(state)
+    except OSError as exc:
+        raise LlmSettingsError(f"{error_prefix}: {_safe_error(exc, api_key)}") from exc
+
+
+def _delete_model_profile_section(
+    context,
+    section: str,
+    profile_id: str,
+    *,
+    label: str,
+    reader,
+) -> dict[str, Any]:
+    profiles_key = f"{section}_profiles"
+    active_key = f"{section}_active_id"
+    with MODEL_SETTINGS_LOCK:
+        state = load_model_state()
+        target = str(profile_id or "").strip()
+        profiles = list(state.get(profiles_key) or [])
+        removed = next((item for item in profiles if item.get("id") == target), None)
+        if removed is None:
+            raise LlmSettingsError(f"找不到要删除的{label}模型配置")
+        state[profiles_key] = [item for item in profiles if item.get("id") != target]
+        if state.get(active_key) == target:
+            state[active_key] = None
+        try:
+            save_model_state(state)
+        except OSError as exc:
+            raise LlmSettingsError(f"删除{label}模型配置失败: {exc}") from exc
+        result = reader(context)
+        return {
+            **result,
+            "applied": False,
+            "saved_profile_id": None,
+            "message": f"已删除{label}配置「{removed.get('name') or target}」",
+        }
+
+
 # ============================================================================
 # Embedding Settings
 # ============================================================================
@@ -419,23 +479,16 @@ def update_embedding_settings(context, payload: dict[str, Any]) -> dict[str, Any
                     f"应用嵌入模型失败: {_safe_error(exc, settings['embedding_api_key'])}"
                 ) from exc
 
-        profiles = [
-            item
-            for item in (state.get("embedding_profiles") or [])
-            if item.get("id") != profile_id
-        ]
-        profiles.insert(0, profile_entry)
-        state["embedding_profiles"] = profiles
-        if should_apply:
-            state["embedding"] = settings
-            state["embedding_active_id"] = profile_id
-
-        try:
-            save_model_state(state)
-        except OSError as exc:
-            raise LlmSettingsError(
-                f"保存嵌入模型设置失败: {_safe_error(exc, settings['embedding_api_key'])}"
-            ) from exc
+        _upsert_model_profile(
+            state,
+            "embedding",
+            profile_id,
+            profile_entry,
+            settings,
+            should_apply=should_apply,
+            error_prefix="保存嵌入模型设置失败",
+            api_key=settings["embedding_api_key"],
+        )
 
         result = read_embedding_settings(context)
         if not should_apply:
@@ -490,27 +543,13 @@ def apply_embedding_profile(context, profile_id: str) -> dict[str, Any]:
 
 def delete_embedding_profile(context, profile_id: str) -> dict[str, Any]:
     """删除指定嵌入模型配置档案，不强制切换当前运行时。"""
-    with MODEL_SETTINGS_LOCK:
-        state = load_model_state()
-        target = str(profile_id or "").strip()
-        profiles = list(state.get("embedding_profiles") or [])
-        removed = next((item for item in profiles if item.get("id") == target), None)
-        if removed is None:
-            raise LlmSettingsError("找不到要删除的嵌入模型配置")
-        state["embedding_profiles"] = [item for item in profiles if item.get("id") != target]
-        if state.get("embedding_active_id") == target:
-            state["embedding_active_id"] = None
-        try:
-            save_model_state(state)
-        except OSError as exc:
-            raise LlmSettingsError(f"删除嵌入模型配置失败: {exc}") from exc
-        result = read_embedding_settings(context)
-        return {
-            **result,
-            "applied": False,
-            "saved_profile_id": None,
-            "message": f"已删除嵌入配置「{removed.get('name') or target}」",
-        }
+    return _delete_model_profile_section(
+        context,
+        "embedding",
+        profile_id,
+        label="嵌入",
+        reader=read_embedding_settings,
+    )
 
 
 def test_embedding_connection(context, payload: dict[str, Any]) -> dict[str, Any]:
@@ -854,23 +893,16 @@ def update_rerank_settings(context, payload: dict[str, Any]) -> dict[str, Any]:
                     f"应用重排模型失败: {_safe_error(exc, settings['rerank_api_key'])}"
                 ) from exc
 
-        profiles = [
-            item
-            for item in (state.get("rerank_profiles") or [])
-            if item.get("id") != profile_id
-        ]
-        profiles.insert(0, profile_entry)
-        state["rerank_profiles"] = profiles
-        if should_apply:
-            state["rerank"] = settings
-            state["rerank_active_id"] = profile_id
-
-        try:
-            save_model_state(state)
-        except OSError as exc:
-            raise LlmSettingsError(
-                f"保存重排模型设置失败: {_safe_error(exc, settings['rerank_api_key'])}"
-            ) from exc
+        _upsert_model_profile(
+            state,
+            "rerank",
+            profile_id,
+            profile_entry,
+            settings,
+            should_apply=should_apply,
+            error_prefix="保存重排模型设置失败",
+            api_key=settings["rerank_api_key"],
+        )
 
         result = read_rerank_settings(context)
         if not should_apply:
@@ -929,27 +961,13 @@ def apply_rerank_profile(context, profile_id: str) -> dict[str, Any]:
 
 def delete_rerank_profile(context, profile_id: str) -> dict[str, Any]:
     """删除指定重排模型配置档案，不强制切换当前运行时。"""
-    with MODEL_SETTINGS_LOCK:
-        state = load_model_state()
-        target = str(profile_id or "").strip()
-        profiles = list(state.get("rerank_profiles") or [])
-        removed = next((item for item in profiles if item.get("id") == target), None)
-        if removed is None:
-            raise LlmSettingsError("找不到要删除的重排模型配置")
-        state["rerank_profiles"] = [item for item in profiles if item.get("id") != target]
-        if state.get("rerank_active_id") == target:
-            state["rerank_active_id"] = None
-        try:
-            save_model_state(state)
-        except OSError as exc:
-            raise LlmSettingsError(f"删除重排模型配置失败: {exc}") from exc
-        result = read_rerank_settings(context)
-        return {
-            **result,
-            "applied": False,
-            "saved_profile_id": None,
-            "message": f"已删除重排配置「{removed.get('name') or target}」",
-        }
+    return _delete_model_profile_section(
+        context,
+        "rerank",
+        profile_id,
+        label="重排",
+        reader=read_rerank_settings,
+    )
 
 
 def test_rerank_connection(context, payload: dict[str, Any]) -> dict[str, Any]:

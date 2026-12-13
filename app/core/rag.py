@@ -16,6 +16,7 @@ from app.core.rag_common import (
     _merge_generation_limits,
     _merge_retrieval_strategy,
 )
+from app.core.rag_config import RagConfig
 from app.core.rag_defaults import (
     API_KEY_ENV_NAMES,
     DEFAULT_API_BASE_URL,
@@ -95,6 +96,7 @@ class Rag:
         rerank_batch_size: int = 8,
         rerank_use_fp16: bool = True,
         rerank_fallback_local: bool = True,
+        config: RagConfig | None = None,
     ):
         """初始化 RAG 模型
 
@@ -118,6 +120,53 @@ class Rag:
             query_expansion: 是否启用查询扩展
             chroma_persist_directory: Chroma 持久化目录
         """
+
+        if config is not None:
+            cfg = config.to_init_kwargs()
+            generate_model_type = cfg["generate_model_type"]
+            generate_model_name_or_path = cfg["generate_model_name_or_path"]
+            lora_model_name_or_path = cfg["lora_model_name_or_path"]
+            corpus_files = cfg["corpus_files"]
+            save_corpus_emb_dir = cfg["save_corpus_emb_dir"]
+            device = cfg["device"]
+            int8 = cfg["int8"]
+            int4 = cfg["int4"]
+            chunk_size = cfg["chunk_size"]
+            chunk_overlap = cfg["chunk_overlap"]
+            rerank_model_name_or_path = cfg["rerank_model_name_or_path"]
+            enable_history = cfg["enable_history"]
+            ollama_host = cfg["ollama_host"]
+            history_summary = cfg["history_summary"]
+            history_summary_turns = cfg["history_summary_turns"]
+            history_keep_last_turns = cfg["history_keep_last_turns"]
+            docling_use_ocr = cfg["docling_use_ocr"]
+            docling_table_structure = cfg["docling_table_structure"]
+            docling_formula_enrichment = cfg["docling_formula_enrichment"]
+            query_expansion = cfg["query_expansion"]
+            chroma_persist_directory = cfg["chroma_persist_directory"]
+            generation_limits = cfg["generation_limits"]
+            retrieval_strategy = cfg["retrieval_strategy"]
+            api_base_url = cfg["api_base_url"]
+            api_key = cfg["api_key"]
+            api_protocol = cfg["api_protocol"]
+            api_timeout = cfg["api_timeout"]
+            api_version = cfg["api_version"]
+            embedding_provider = cfg["embedding_provider"]
+            embedding_model_name_or_path = cfg["embedding_model_name_or_path"]
+            embedding_api_base_url = cfg["embedding_api_base_url"]
+            embedding_api_key = cfg["embedding_api_key"]
+            embedding_api_timeout = cfg["embedding_api_timeout"]
+            embedding_batch_size = cfg["embedding_batch_size"]
+            embedding_use_fp16 = cfg["embedding_use_fp16"]
+            embedding_local_fallback_path = cfg["embedding_local_fallback_path"]
+            rerank_provider = cfg["rerank_provider"]
+            rerank_api_base_url = cfg["rerank_api_base_url"]
+            rerank_api_key = cfg["rerank_api_key"]
+            rerank_api_model = cfg["rerank_api_model"]
+            rerank_api_timeout = cfg["rerank_api_timeout"]
+            rerank_batch_size = cfg["rerank_batch_size"]
+            rerank_use_fp16 = cfg["rerank_use_fp16"]
+            rerank_fallback_local = cfg["rerank_fallback_local"]
 
         self.device: Any = device or resolve_default_device()
         self.chunk_metadata: dict[str, dict[str, Any]] = {}
@@ -395,6 +444,30 @@ class Rag:
         self._retrieval_service = RagRetrievalService(self)
         self._generation_service = RagGenerationService(self)
         self._persistence_service = RagPersistenceService(self)
+
+    @property
+    def index_service(self) -> RagIndexService:
+        return self._index_service
+
+    @property
+    def document_service(self) -> RagDocumentService:
+        return self._document_service
+
+    @property
+    def ingestion_service(self) -> RagIngestionService:
+        return self._ingestion_service
+
+    @property
+    def retrieval_service(self) -> RagRetrievalService:
+        return self._retrieval_service
+
+    @property
+    def generation_service(self) -> RagGenerationService:
+        return self._generation_service
+
+    @property
+    def persistence_service(self) -> RagPersistenceService:
+        return self._persistence_service
 
     def _init_config(
         self,

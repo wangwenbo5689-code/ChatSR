@@ -203,12 +203,14 @@ class AgenticReadingAgent:
         step = 0
         soft_cap = self.max_steps
         llm_errors = 0
+        consecutive_repeats = 0
         fatal_error: str | None = None
+        rank_query = (focus or "").strip() or intent
         # 严格保持前缀字节级稳定：SystemMessage + 静态论文目录/预读摘录作为固定前缀，
         # 每轮仅追加 AIMessage(raw) + HumanMessage(delta)，最大化 KV Prefix Cache 命中率。
         messages: list[BaseMessage] = [
             SystemMessage(content=SYSTEM_PROMPT),
-            HumanMessage(content=session.bootstrap_prompt(question=intent, doc_meta=doc_meta)),
+            HumanMessage(content=session.bootstrap_prompt(question=rank_query, doc_meta=doc_meta)),
         ]
         while True:
             step += 1
@@ -219,7 +221,7 @@ class AgenticReadingAgent:
             pending_tables: list[str] = []
             if step > 1:
                 delta, pending_quotes, pending_tables = session.prepare_step_delta(
-                    question=intent, steps_left=steps_left
+                    question=rank_query, steps_left=steps_left
                 )
                 messages.append(HumanMessage(content=delta))
                 if len(messages) > 24:
@@ -298,6 +300,7 @@ class AgenticReadingAgent:
             blocks: list[str] = []
             names: list[str] = []
             repeated_any = False
+            all_cached = bool(calls)
             for call in calls:
                 tool, args = call["tool"], call["args"]
                 self._report_progress(session, tool, args)
@@ -306,6 +309,7 @@ class AgenticReadingAgent:
                 )
                 repeated = signature in session.cache
                 repeated_any = repeated_any or repeated
+                all_cached = all_cached and repeated
                 if repeated:
                     text = f"（重复调用，以下为上次结果）\n{session.cache[signature][:1200]}"
                 else:
@@ -335,12 +339,25 @@ class AgenticReadingAgent:
             logger.debug(f"精读第 {step} 步：{'; '.join(names)} why={why}")
             # 一轮多个调用时结果按调用拼接；上限 8000 字，足以放下 4 个 2000 字的读取窗口。
             session.last_result = result[:8000]
+            if all_cached:
+                consecutive_repeats += 1
+            else:
+                consecutive_repeats = 0
             if repeated_any:
                 session.invalid_steps = 0
-                session.last_result += (
-                    "\n（重复调用）标注为重复的调用之前已读过，结果为上次内容，原文摘录已在此前消息中下发；"
-                    "请改读未读章节，或立即提交 final。"
-                )
+                if consecutive_repeats >= 2:
+                    session.last_result += (
+                        "\n\n[强制收束] 已连续两轮重复调用无新增证据，请立即基于已有摘录提交 final JSON 结论，不要继续重复查询。"
+                    )
+                elif all_cached:
+                    session.last_result += (
+                        "\n\n[提示] 本轮所有调用均已读过且无新增证据，请改读未读章节、更换关键词，或直接提交 final 结论。"
+                    )
+                else:
+                    session.last_result += (
+                        "\n（重复调用）标注为重复的调用之前已读过，结果为上次内容，原文摘录已在此前消息中下发；"
+                        "请改读未读章节，或立即提交 final。"
+                    )
             if session.chars_read >= session.char_budget:
                 session.last_result += "\n读取预算已用尽，必须提交 final。"
 

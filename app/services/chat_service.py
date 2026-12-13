@@ -198,10 +198,15 @@ class ChatService:
         skill_id: str | None = None,
         kb_source: str = "literature",
         personal_kb_service=None,
+        user_id: str = "",
     ):
         query_id = str(uuid.uuid4())
         with session_lock:
-            session = self.session_store.ensure_session(sessions, session_id)
+            session = (
+                self.session_store.ensure_session(sessions, session_id, user_id=user_id)
+                if user_id
+                else self.session_store.ensure_session(sessions, session_id)
+            )
             history_snapshot = [
                 list(pair) if isinstance(pair, (list, tuple)) else pair
                 for pair in session.get("history", [])
@@ -217,17 +222,8 @@ class ChatService:
         if scope_hint:
             memory_block = "\n\n".join(part for part in [memory_block, scope_hint] if part)
 
-        assistant_full = ""
-        latest_summary = summary_snapshot
         intent = "unknown"
-        planned_queries = None
-        abstained = False
-        abstain_reason = ""
-        reference_images = []
-        reference_sources = []
-        attachment_context = None
         kb_enabled = bool(kb_retrieval_enabled)
-        direct_answer = False
         skill_spec = default_skill_registry.get(skill_id)
         skill_prompt = skill_spec.prompt if skill_spec else None
         active_skill_id = skill_spec.skill_id if skill_spec else None
@@ -247,376 +243,77 @@ class ChatService:
         )
         retrieval_mode = "kb" if kb_enabled else "direct"
 
-        comparison_ok = False
-        # 多文献横向对比：直接流式输出六维证据矩阵与综合结论，并落入会话历史与记忆。
         if effective_mode_id == "comparison" and comparison_target and kb_enabled and not attachment:
-            yield self._sse({"type": "progress", "content": "正在抽取多篇文献的六维证据矩阵…"})
-            comparison_matrix: dict[str, Any] | None = None
-            streamed_any_delta = False
-            try:
-                for event in comparison_target():
-                    if not isinstance(event, dict):
-                        continue
-                    ev_type = event.get("type")
-                    if ev_type == "matrix" and isinstance(event.get("data"), dict):
-                        comparison_matrix = dict(event["data"])
-                        intent = "comparison"
-                        retrieval_mode = "comparison"
-                        self._log(
-                            "info",
-                            "chat_comparison_started",
-                            session_id=session_id,
-                            query_id=query_id,
-                            doc_count=len(comparison_matrix.get("documents") or []),
-                            evidence=comparison_matrix.get("evidence_count"),
-                            cached=bool(comparison_matrix.get("cached")),
-                        )
-                        yield self._start_frame(
-                            query_id=query_id,
-                            intent=intent,
-                            retrieval_mode=retrieval_mode,
-                            mode_id=effective_mode_id,
-                            skill_id=active_skill_id,
-                        )
-                        yield self._sse({"type": "comparison", "data": comparison_matrix})
-                    elif ev_type == "delta":
-                        piece = str(event.get("content") or "")
-                        if piece:
-                            streamed_any_delta = True
-                            assistant_full += piece
-                            yield self._sse({"type": "delta", "content": piece})
-                    elif ev_type == "done":
-                        final_md = str(event.get("synthesis_markdown") or "")
-                        final_mode = str(event.get("synthesis_mode") or "extractive")
-                        if not streamed_any_delta and final_md:
-                            for piece in chunk_markdown(final_md):
-                                assistant_full += piece
-                                yield self._sse({"type": "delta", "content": piece})
-                        if comparison_matrix is not None:
-                            comparison_matrix["synthesis_mode"] = final_mode
-                            comparison_matrix["synthesis_markdown"] = assistant_full or final_md
-                            if event.get("cached") is not None:
-                                comparison_matrix["cached"] = bool(event.get("cached"))
-                        comparison_ok = comparison_matrix is not None
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(f"对话多文献对比失败，回退常规检索：{exc}")
-                comparison_ok = False
-
-            if comparison_ok and comparison_matrix is not None:
-                reference_sources = build_comparison_sources(comparison_matrix)
-                followups = build_comparison_followups(comparison_matrix)
-                comp_trajectory = [
-                    {
-                        "kind": "outline",
-                        "label": "抽取多篇文献六维矩阵",
-                        "detail": f"覆盖 {len(comparison_matrix.get('documents') or [])} 篇文献 · {comparison_matrix.get('evidence_count') or 0} 条证据",
-                        "status": "ok",
-                    },
-                    {
-                        "kind": "verify",
-                        "label": "横向综合归纳",
-                        "detail": (
-                            "综合模式："
-                            + (
-                                "模型综合归纳"
-                                if comparison_matrix.get("synthesis_mode") == "llm"
-                                else "原文证据汇总"
-                            )
-                        ),
-                        "status": "ok",
-                    },
-                ]
-                self._commit_turn(
-                    model=model,
-                    sessions=sessions,
-                    session_lock=session_lock,
-                    background_tasks=background_tasks,
-                    session_id=session_id,
-                    message=message,
-                    answer=assistant_full,
-                    latest_summary=latest_summary,
-                    memory_snapshot=memory_snapshot,
-                    sources=reference_sources,
-                    scope=scope,
-                    comparison=comparison_matrix,
-                    trajectory=comp_trajectory,
-                    mode_id=effective_mode_id,
-                    skill_id=active_skill_id,
-                )
-                done_payload: dict[str, Any] = {
-                    "type": "done",
-                    "query_id": query_id,
-                    "intent": "comparison",
-                    "retrieval_mode": "comparison",
-                    "mode_id": effective_mode_id,
-                    **({"skill_id": active_skill_id} if active_skill_id else {}),
-                    "comparison": comparison_matrix,
-                    "trajectory": comp_trajectory,
-                }
-                if reference_sources:
-                    done_payload["sources"] = reference_sources
-                if followups:
-                    done_payload["followups"] = followups
-                yield self._sse(done_payload)
+            comp_state = {"ok": False}
+            yield from self._stream_comparison(
+                model=model,
+                sessions=sessions,
+                session_lock=session_lock,
+                background_tasks=background_tasks,
+                session_id=session_id,
+                query_id=query_id,
+                message=message,
+                summary_snapshot=summary_snapshot,
+                memory_snapshot=memory_snapshot,
+                scope=scope,
+                comparison_target=comparison_target,
+                effective_mode_id=effective_mode_id,
+                active_skill_id=active_skill_id,
+                state=comp_state,
+            )
+            if comp_state["ok"]:
                 return
+            effective_mode_id = "kb_qa" if kb_enabled else "direct"
+            intent = "unknown"
+            retrieval_mode = "kb" if kb_enabled else "direct"
 
-        # 单篇精读：模型自主读章节，结果按问答页格式直接落进气泡。
-        reading_result = None
         if effective_mode_id == "reading" and reading_target and kb_enabled and not attachment:
-            # 精读要跑几十秒：放到工作线程里执行，期间把“正在读哪一节”作为 progress 帧推给前端，
-            # 既给用户看进度，也让 SSE 连接在等待期间有心跳。
-            events: queue.Queue = queue.Queue()
-
-            def _reading_worker() -> None:
-                try:
-                    events.put(("result", reading_target(message, on_progress=_progress)))
-                except Exception as exc:  # 精读失败退回常规问答，不让用户空手而归
-                    logger.warning(f"单篇精读失败，回退常规问答：{exc}")
-                    events.put(("error", exc))
-
-            def _progress(text: str) -> None:
-                events.put(("progress", text))
-
-            threading.Thread(target=_reading_worker, daemon=True, name="reading-agent").start()
-            while True:
-                try:
-                    kind, payload = events.get(timeout=15.0)
-                except queue.Empty:
-                    yield ": keepalive\n\n"
-                    continue
-                if kind == "progress":
-                    yield self._sse({"type": "progress", "content": str(payload)})
-                    continue
-                if kind == "result":
-                    reading_result = payload
-                break
-        if reading_result:
-            intent = "reading"
-            retrieval_mode = "reading"
-            self._log(
-                "info",
-                "chat_reading_started",
-                session_id=session_id,
-                query_id=query_id,
-                doc_hash=reading_result.get("doc_hash"),
-                sections_read=len(reading_result.get("sections_read") or []),
-                evidence=reading_result.get("evidence_count"),
-            )
-            yield self._start_frame(
-                query_id=query_id,
-                intent=intent,
-                retrieval_mode=retrieval_mode,
-                mode_id=effective_mode_id,
-                skill_id=active_skill_id,
-            )
-            markdown, reading_sources, reading_images = build_reading_answer(reading_result)
-            for piece in chunk_markdown(markdown):
-                assistant_full += piece
-                yield self._sse({"type": "delta", "content": piece})
-            reference_sources = reading_sources
-            reference_images = reading_images
-            reading_trajectory = build_reading_trajectory(reading_result)
-            self._commit_turn(
+            reading_state = {"ok": False}
+            yield from self._stream_reading(
                 model=model,
                 sessions=sessions,
                 session_lock=session_lock,
                 background_tasks=background_tasks,
                 session_id=session_id,
+                query_id=query_id,
                 message=message,
-                answer=assistant_full,
-                latest_summary=latest_summary,
+                summary_snapshot=summary_snapshot,
                 memory_snapshot=memory_snapshot,
-                sources=reference_sources,
-                images=reference_images,
-                trajectory=reading_trajectory,
-                mode_id=effective_mode_id,
-                skill_id=active_skill_id,
+                reading_target=reading_target,
+                effective_mode_id=effective_mode_id,
+                active_skill_id=active_skill_id,
+                state=reading_state,
             )
-            done_payload = {
-                "type": "done",
-                "query_id": query_id,
-                "intent": intent,
-                "retrieval_mode": retrieval_mode,
-                "mode_id": effective_mode_id,
-                **({"skill_id": active_skill_id} if active_skill_id else {}),
-                "reading": {
-                    "doc_hash": reading_result.get("doc_hash"),
-                    "evidence_count": reading_result.get("evidence_count"),
-                    "sections_read": len(reading_result.get("sections_read") or []),
-                    "steps": (reading_result.get("budget") or {}).get("steps"),
-                    "coverage_ratio": reading_result.get("coverage_ratio"),
-                },
-            }
-            if reading_trajectory:
-                done_payload["trajectory"] = reading_trajectory
-            if reference_images:
-                done_payload["images"] = reference_images
-            if reference_sources:
-                done_payload["sources"] = reference_sources
-            followups = build_followup_suggestions(
-                message,
-                assistant_full,
-                reference_sources,
-                abstained=False,
-            )
-            if followups:
-                done_payload["followups"] = followups
-            yield self._sse(done_payload)
-            return
-
-        if effective_mode_id == "comparison" and not comparison_ok:
-            effective_mode_id = "kb_qa" if kb_enabled else "direct"
-            intent = "unknown"
-            retrieval_mode = "kb" if kb_enabled else "direct"
-        if effective_mode_id == "reading" and reading_result is None:
+            if reading_state["ok"]:
+                return
             effective_mode_id = "kb_qa" if kb_enabled else "direct"
             intent = "unknown"
             retrieval_mode = "kb" if kb_enabled else "direct"
 
-        # 个人知识库独立问答：直接检索个人笔记/文稿并流式作答，不混入学术文献库。
         if normalized_source == "personal" and personal_kb_service is not None and kb_enabled and not attachment:
-            from app.core.rag_prompts import RAG_SYSTEM_INSTRUCTIONS, RAG_USER_CONTEXT_TEMPLATE
-
-            effective_mode_id = "personal_kb"
-            intent = "personal_kb"
-            retrieval_mode = "personal_kb"
-            yield self._start_frame(
-                query_id=query_id,
-                intent=intent,
-                retrieval_mode=retrieval_mode,
-                mode_id=effective_mode_id,
-                skill_id=active_skill_id,
-            )
-            hits = personal_kb_service.search(model, message, top_k=6)
-            if not hits:
-                no_hit_msg = "未在个人知识库中找到与该问题直接相关的文稿或笔记片段。请先在「个人知识库」中补充相关资料，或切换为双库联合检索。"
-                assistant_full = no_hit_msg
-                yield self._sse({"type": "delta", "content": no_hit_msg})
-                pkb_traj = [
-                    {
-                        "kind": "outline",
-                        "label": "个人知识库混合检索",
-                        "detail": "向量 + FTS5 均未命中相关片段",
-                        "status": "warn",
-                    }
-                ]
-                self._commit_turn(
-                    model=model,
-                    sessions=sessions,
-                    session_lock=session_lock,
-                    background_tasks=background_tasks,
-                    session_id=session_id,
-                    message=message,
-                    answer=assistant_full,
-                    latest_summary=latest_summary,
-                    memory_snapshot=memory_snapshot,
-                    abstained=True,
-                    trajectory=pkb_traj,
-                    mode_id=effective_mode_id,
-                    skill_id=active_skill_id,
-                    schedule_compress=False,
-                )
-                done_payload: dict[str, Any] = {
-                    "type": "done",
-                    "query_id": query_id,
-                    "intent": intent,
-                    "retrieval_mode": retrieval_mode,
-                    "mode_id": effective_mode_id,
-                    "abstained": True,
-                    "abstain_reason": "personal_kb_no_evidence",
-                    "trajectory": pkb_traj,
-                }
-                if active_skill_id:
-                    done_payload["skill_id"] = active_skill_id
-                yield self._sse(done_payload)
-                return
-
-            context_blocks: list[str] = []
-            pkb_sources: list[dict[str, Any]] = []
-            for idx, hit in enumerate(hits, start=1):
-                doc_title = str(hit.get("doc_title") or "个人笔记")
-                heading = str(hit.get("heading_path") or "正文")
-                body = str(hit.get("text") or "").strip()
-                context_blocks.append(f"[{idx}] 【个人资料：{doc_title} | {heading}】\n{body}")
-                pkb_sources.append(
-                    {
-                        "index": idx,
-                        "source": "personal_kb",
-                        "doc_title": doc_title,
-                        "section_title": f"{hit.get('category') or '个人资料'} · {heading}",
-                        "page": None,
-                        "element_type": "text",
-                        "text": body,
-                    }
-                )
-            user_prompt = RAG_USER_CONTEXT_TEMPLATE.format(
-                context_str="\n\n".join(context_blocks),
-                history_summary=summary_snapshot.strip() or "无",
-                query_str=message,
-                memory_block=memory_block.strip() or "无",
-            )
-            sys_prompt = append_skill_prompt(RAG_SYSTEM_INSTRUCTIONS, skill_prompt)
-            gen_svc = getattr(model, "_generation_service", None)
-            stream_fn = getattr(gen_svc, "stream_generate_answer", None)
-            if not callable(stream_fn):
-                # 模型未加载 / 生成服务初始化失败时不能静默提交一条空回答。
-                yield from self._emit_error(
-                    session_id=session_id,
-                    query_id=query_id,
-                    intent=intent,
-                    mode_id=effective_mode_id,
-                    error_code="MODEL_UNAVAILABLE",
-                    error_msg="生成模型尚未就绪，暂时无法回答个人知识库问题。请在「模型 API 设置」中确认模型可用后重试。",
-                    emit_start=False,
-                )
-                return
-            for chunk in stream_fn(
-                max_new_tokens=max_length,
-                temperature=temperature,
-                context_len=context_len,
-                history=history_snapshot + [[user_prompt, ""]],
-                history_summary="",
-                system_prompt=sys_prompt,
-            ):
-                assistant_full += chunk
-                yield self._sse({"type": "delta", "content": chunk})
-            pkb_traj = [
-                {
-                    "kind": "outline",
-                    "label": "个人知识库混合检索",
-                    "detail": f"Chroma 向量 + FTS5 词法融合，命中 {len(pkb_sources)} 条文稿片段",
-                    "status": "ok",
-                }
-            ]
-            self._commit_turn(
+            yield from self._stream_personal_kb(
                 model=model,
                 sessions=sessions,
                 session_lock=session_lock,
                 background_tasks=background_tasks,
                 session_id=session_id,
+                query_id=query_id,
                 message=message,
-                answer=assistant_full,
-                latest_summary=latest_summary,
+                max_length=max_length,
+                context_len=context_len,
+                temperature=temperature,
+                history_snapshot=history_snapshot,
+                summary_snapshot=summary_snapshot,
                 memory_snapshot=memory_snapshot,
-                sources=pkb_sources,
-                trajectory=pkb_traj,
-                mode_id=effective_mode_id,
-                skill_id=active_skill_id,
+                memory_block=memory_block,
+                skill_prompt=skill_prompt,
+                active_skill_id=active_skill_id,
+                personal_kb_service=personal_kb_service,
+                user_id=user_id,
             )
-            done_payload = {
-                "type": "done",
-                "query_id": query_id,
-                "intent": intent,
-                "retrieval_mode": retrieval_mode,
-                "mode_id": effective_mode_id,
-                "sources": pkb_sources,
-                "trajectory": pkb_traj,
-            }
-            if active_skill_id:
-                done_payload["skill_id"] = active_skill_id
-            yield self._sse(done_payload)
             return
 
+        personal_hits: list[dict[str, Any]] = []
         if (
             normalized_source == "both"
             and personal_kb_service is not None
@@ -624,7 +321,14 @@ class ChatService:
             and not attachment
         ):
             try:
-                personal_hits = personal_kb_service.search(model, message, top_k=3)
+                personal_hits = list(
+                    (
+                        personal_kb_service.search(model, message, top_k=3, user_id=user_id)
+                        if user_id
+                        else personal_kb_service.search(model, message, top_k=3)
+                    )
+                    or []
+                )
             except Exception:
                 personal_hits = []
             if personal_hits:
@@ -635,8 +339,518 @@ class ChatService:
                 personal_note = "【个人知识库补充参考（用户自己的文稿与笔记）】\n" + "\n".join(extra_lines)
                 memory_block = "\n\n".join(p for p in [memory_block, personal_note] if p)
 
+        yield from self._stream_rag_or_direct(
+            model=model,
+            sessions=sessions,
+            session_lock=session_lock,
+            background_tasks=background_tasks,
+            session_id=session_id,
+            query_id=query_id,
+            message=message,
+            max_length=max_length,
+            context_len=context_len,
+            temperature=temperature,
+            history_snapshot=history_snapshot,
+            summary_snapshot=summary_snapshot,
+            memory_snapshot=memory_snapshot,
+            memory_block=memory_block,
+            selected_doc_paths=selected_doc_paths,
+            scope_doc_hashes=scope_doc_hashes,
+            scope=scope,
+            attachment=attachment,
+            attachment_service=attachment_service,
+            kb_enabled=kb_enabled,
+            kb_retrieval_enabled=kb_retrieval_enabled,
+            effective_mode_id=effective_mode_id,
+            retrieval_mode=retrieval_mode,
+            intent=intent,
+            skill_prompt=skill_prompt,
+            active_skill_id=active_skill_id,
+            personal_hits=personal_hits,
+            user_id=user_id,
+        )
+
+    @staticmethod
+    def _build_dual_kb_sources(
+        sources: list[dict[str, Any]],
+        personal_hits: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """将双库检索命中的个人知识库片段统一编码并追加到 sources 列表中。"""
+        merged = list(sources)
+        if not personal_hits:
+            return merged
+        next_idx = max((int(s.get("index") or 0) for s in merged if isinstance(s, dict)), default=0)
+        for hit in personal_hits:
+            next_idx += 1
+            doc_title = str(hit.get("doc_title") or "个人笔记")
+            heading = str(hit.get("heading_path") or "正文")
+            body = str(hit.get("text") or "").strip()
+            merged.append(
+                {
+                    "index": next_idx,
+                    "source": "personal_kb",
+                    "doc_title": doc_title,
+                    "section_title": f"{hit.get('category') or '个人资料'} · {heading}",
+                    "page": None,
+                    "element_type": "text",
+                    "text": body,
+                }
+            )
+        return merged
+
+    def _stream_comparison(
+        self,
+        *,
+        model: Any,
+        sessions: dict,
+        session_lock: Any,
+        background_tasks: BackgroundTasks,
+        session_id: str,
+        query_id: str,
+        message: str,
+        summary_snapshot: str,
+        memory_snapshot: dict[str, Any],
+        scope: dict | None,
+        comparison_target: Any,
+        effective_mode_id: str,
+        active_skill_id: str | None,
+        state: dict[str, bool],
+    ):
+        """流式执行多文献横向对比；成功时将 state['ok'] 置为 True。"""
+        yield self._sse({"type": "progress", "content": "正在抽取多篇文献的六维证据矩阵…"})
+        comparison_matrix: dict[str, Any] | None = None
+        streamed_any_delta = False
+        assistant_full = ""
+        comparison_ok = False
+        try:
+            for event in comparison_target():
+                if not isinstance(event, dict):
+                    continue
+                ev_type = event.get("type")
+                if ev_type == "matrix" and isinstance(event.get("data"), dict):
+                    comparison_matrix = dict(event["data"])
+                    self._log(
+                        "info",
+                        "chat_comparison_started",
+                        session_id=session_id,
+                        query_id=query_id,
+                        doc_count=len(comparison_matrix.get("documents") or []),
+                        evidence=comparison_matrix.get("evidence_count"),
+                        cached=bool(comparison_matrix.get("cached")),
+                    )
+                    yield self._start_frame(
+                        query_id=query_id,
+                        intent="comparison",
+                        retrieval_mode="comparison",
+                        mode_id=effective_mode_id,
+                        skill_id=active_skill_id,
+                    )
+                    yield self._sse({"type": "comparison", "data": comparison_matrix})
+                elif ev_type == "delta":
+                    piece = str(event.get("content") or "")
+                    if piece:
+                        streamed_any_delta = True
+                        assistant_full += piece
+                        yield self._sse({"type": "delta", "content": piece})
+                elif ev_type == "done":
+                    final_md = str(event.get("synthesis_markdown") or "")
+                    final_mode = str(event.get("synthesis_mode") or "extractive")
+                    if not streamed_any_delta and final_md:
+                        for piece in chunk_markdown(final_md):
+                            assistant_full += piece
+                            yield self._sse({"type": "delta", "content": piece})
+                    if comparison_matrix is not None:
+                        comparison_matrix["synthesis_mode"] = final_mode
+                        comparison_matrix["synthesis_markdown"] = assistant_full or final_md
+                        if event.get("cached") is not None:
+                            comparison_matrix["cached"] = bool(event.get("cached"))
+                    comparison_ok = comparison_matrix is not None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f"对话多文献对比失败，回退常规检索：{exc}")
+            comparison_ok = False
+
+        if not (comparison_ok and comparison_matrix is not None):
+            return
+
+        reference_sources = build_comparison_sources(comparison_matrix)
+        followups = build_comparison_followups(comparison_matrix)
+        comp_trajectory = [
+            {
+                "kind": "outline",
+                "label": "抽取多篇文献六维矩阵",
+                "detail": f"覆盖 {len(comparison_matrix.get('documents') or [])} 篇文献 · {comparison_matrix.get('evidence_count') or 0} 条证据",
+                "status": "ok",
+            },
+            {
+                "kind": "verify",
+                "label": "横向综合归纳",
+                "detail": (
+                    "综合模式："
+                    + (
+                        "模型综合归纳"
+                        if comparison_matrix.get("synthesis_mode") == "llm"
+                        else "原文证据汇总"
+                    )
+                ),
+                "status": "ok",
+            },
+        ]
+        self._commit_turn(
+            model=model,
+            sessions=sessions,
+            session_lock=session_lock,
+            background_tasks=background_tasks,
+            session_id=session_id,
+            message=message,
+            answer=assistant_full,
+            latest_summary=summary_snapshot,
+            memory_snapshot=memory_snapshot,
+            sources=reference_sources,
+            scope=scope,
+            comparison=comparison_matrix,
+            trajectory=comp_trajectory,
+            mode_id=effective_mode_id,
+            skill_id=active_skill_id,
+        )
+        done_payload: dict[str, Any] = {
+            "type": "done",
+            "query_id": query_id,
+            "intent": "comparison",
+            "retrieval_mode": "comparison",
+            "mode_id": effective_mode_id,
+            **({"skill_id": active_skill_id} if active_skill_id else {}),
+            "comparison": comparison_matrix,
+            "trajectory": comp_trajectory,
+        }
+        if reference_sources:
+            done_payload["sources"] = reference_sources
+        if followups:
+            done_payload["followups"] = followups
+        yield self._sse(done_payload)
+        state["ok"] = True
+
+    def _stream_reading(
+        self,
+        *,
+        model: Any,
+        sessions: dict,
+        session_lock: Any,
+        background_tasks: BackgroundTasks,
+        session_id: str,
+        query_id: str,
+        message: str,
+        summary_snapshot: str,
+        memory_snapshot: dict[str, Any],
+        reading_target: Any,
+        effective_mode_id: str,
+        active_skill_id: str | None,
+        state: dict[str, bool],
+    ):
+        """流式执行单篇自主精读；成功时将 state['ok'] 置为 True。"""
+        events: queue.Queue = queue.Queue()
+        reading_result = None
+
+        def _reading_worker() -> None:
+            try:
+                events.put(("result", reading_target(message, on_progress=_progress)))
+            except Exception as exc:  # 精读失败退回常规问答，不让用户空手而归
+                logger.warning(f"单篇精读失败，回退常规问答：{exc}")
+                events.put(("error", exc))
+
+        def _progress(text: str) -> None:
+            events.put(("progress", text))
+
+        threading.Thread(target=_reading_worker, daemon=True, name="reading-agent").start()
+        while True:
+            try:
+                kind, payload = events.get(timeout=15.0)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if kind == "progress":
+                yield self._sse({"type": "progress", "content": str(payload)})
+                continue
+            if kind == "result":
+                reading_result = payload
+            break
+
+        if not reading_result:
+            return
+
+        intent = "reading"
+        retrieval_mode = "reading"
+        self._log(
+            "info",
+            "chat_reading_started",
+            session_id=session_id,
+            query_id=query_id,
+            doc_hash=reading_result.get("doc_hash"),
+            sections_read=len(reading_result.get("sections_read") or []),
+            evidence=reading_result.get("evidence_count"),
+        )
+        yield self._start_frame(
+            query_id=query_id,
+            intent=intent,
+            retrieval_mode=retrieval_mode,
+            mode_id=effective_mode_id,
+            skill_id=active_skill_id,
+        )
+        markdown, reading_sources, reading_images = build_reading_answer(reading_result)
+        assistant_full = ""
+        for piece in chunk_markdown(markdown):
+            assistant_full += piece
+            yield self._sse({"type": "delta", "content": piece})
+        reading_trajectory = build_reading_trajectory(reading_result)
+        self._commit_turn(
+            model=model,
+            sessions=sessions,
+            session_lock=session_lock,
+            background_tasks=background_tasks,
+            session_id=session_id,
+            message=message,
+            answer=assistant_full,
+            latest_summary=summary_snapshot,
+            memory_snapshot=memory_snapshot,
+            sources=reading_sources,
+            images=reading_images,
+            trajectory=reading_trajectory,
+            mode_id=effective_mode_id,
+            skill_id=active_skill_id,
+        )
+        done_payload: dict[str, Any] = {
+            "type": "done",
+            "query_id": query_id,
+            "intent": intent,
+            "retrieval_mode": retrieval_mode,
+            "mode_id": effective_mode_id,
+            **({"skill_id": active_skill_id} if active_skill_id else {}),
+            "reading": {
+                "doc_hash": reading_result.get("doc_hash"),
+                "evidence_count": reading_result.get("evidence_count"),
+                "sections_read": len(reading_result.get("sections_read") or []),
+                "steps": (reading_result.get("budget") or {}).get("steps"),
+                "coverage_ratio": reading_result.get("coverage_ratio"),
+            },
+        }
+        if reading_trajectory:
+            done_payload["trajectory"] = reading_trajectory
+        if reading_images:
+            done_payload["images"] = reading_images
+        if reading_sources:
+            done_payload["sources"] = reading_sources
+        followups = build_followup_suggestions(
+            message,
+            assistant_full,
+            reading_sources,
+            abstained=False,
+        )
+        if followups:
+            done_payload["followups"] = followups
+        yield self._sse(done_payload)
+        state["ok"] = True
+
+    def _stream_personal_kb(
+        self,
+        *,
+        model: Any,
+        sessions: dict,
+        session_lock: Any,
+        background_tasks: BackgroundTasks,
+        session_id: str,
+        query_id: str,
+        message: str,
+        max_length: int,
+        context_len: int,
+        temperature: float,
+        history_snapshot: list,
+        summary_snapshot: str,
+        memory_snapshot: dict[str, Any],
+        memory_block: str,
+        skill_prompt: str | None,
+        active_skill_id: str | None,
+        personal_kb_service: Any,
+        user_id: str = "",
+    ):
+        """流式执行个人知识库独立问答。"""
+        from app.core.rag_prompts import RAG_SYSTEM_INSTRUCTIONS, RAG_USER_CONTEXT_TEMPLATE
+
+        effective_mode_id = "personal_kb"
+        intent = "personal_kb"
+        retrieval_mode = "personal_kb"
+        yield self._start_frame(
+            query_id=query_id,
+            intent=intent,
+            retrieval_mode=retrieval_mode,
+            mode_id=effective_mode_id,
+            skill_id=active_skill_id,
+        )
+        hits = (
+            personal_kb_service.search(model, message, top_k=6, user_id=user_id)
+            if user_id
+            else personal_kb_service.search(model, message, top_k=6)
+        )
+        if not hits:
+            no_hit_msg = "未在个人知识库中找到与该问题直接相关的文稿或笔记片段。请先在「个人知识库」中补充相关资料，或切换为双库联合检索。"
+            yield self._sse({"type": "delta", "content": no_hit_msg})
+            pkb_traj = [
+                {
+                    "kind": "outline",
+                    "label": "个人知识库混合检索",
+                    "detail": "向量 + FTS5 均未命中相关片段",
+                    "status": "warn",
+                }
+            ]
+            self._commit_turn(
+                model=model,
+                sessions=sessions,
+                session_lock=session_lock,
+                background_tasks=background_tasks,
+                session_id=session_id,
+                message=message,
+                answer=no_hit_msg,
+                latest_summary=summary_snapshot,
+                memory_snapshot=memory_snapshot,
+                abstained=True,
+                trajectory=pkb_traj,
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
+                schedule_compress=False,
+            )
+            done_payload: dict[str, Any] = {
+                "type": "done",
+                "query_id": query_id,
+                "intent": intent,
+                "retrieval_mode": retrieval_mode,
+                "mode_id": effective_mode_id,
+                "abstained": True,
+                "abstain_reason": "personal_kb_no_evidence",
+                "trajectory": pkb_traj,
+            }
+            if active_skill_id:
+                done_payload["skill_id"] = active_skill_id
+            yield self._sse(done_payload)
+            return
+
+        context_blocks: list[str] = []
+        for idx, hit in enumerate(hits, start=1):
+            doc_title = str(hit.get("doc_title") or "个人笔记")
+            heading = str(hit.get("heading_path") or "正文")
+            body = str(hit.get("text") or "").strip()
+            context_blocks.append(f"[{idx}] 【个人资料：{doc_title} | {heading}】\n{body}")
+        pkb_sources = self._build_dual_kb_sources([], hits)
+
+        user_prompt = RAG_USER_CONTEXT_TEMPLATE.format(
+            context_str="\n\n".join(context_blocks),
+            history_summary=summary_snapshot.strip() or "无",
+            query_str=message,
+            memory_block=memory_block.strip() or "无",
+        )
+        sys_prompt = append_skill_prompt(RAG_SYSTEM_INSTRUCTIONS, skill_prompt)
+        gen_svc = getattr(model, "generation_service", None) or getattr(model, "_generation_service", None)
+        stream_fn = getattr(gen_svc, "stream_generate_answer", None)
+        if not callable(stream_fn):
+            yield from self._emit_error(
+                session_id=session_id,
+                query_id=query_id,
+                intent=intent,
+                mode_id=effective_mode_id,
+                error_code="MODEL_UNAVAILABLE",
+                error_msg="生成模型尚未就绪，暂时无法回答个人知识库问题。请在「模型 API 设置」中确认模型可用后重试。",
+                emit_start=False,
+            )
+            return
+
+        assistant_full = ""
+        for chunk in stream_fn(
+            max_new_tokens=max_length,
+            temperature=temperature,
+            context_len=context_len,
+            history=history_snapshot + [[user_prompt, ""]],
+            history_summary="",
+            system_prompt=sys_prompt,
+        ):
+            assistant_full += chunk
+            yield self._sse({"type": "delta", "content": chunk})
+        pkb_traj = [
+            {
+                "kind": "outline",
+                "label": "个人知识库混合检索",
+                "detail": f"Chroma 向量 + FTS5 词法融合，命中 {len(pkb_sources)} 条文稿片段",
+                "status": "ok",
+            }
+        ]
+        self._commit_turn(
+            model=model,
+            sessions=sessions,
+            session_lock=session_lock,
+            background_tasks=background_tasks,
+            session_id=session_id,
+            message=message,
+            answer=assistant_full,
+            latest_summary=summary_snapshot,
+            memory_snapshot=memory_snapshot,
+            sources=pkb_sources,
+            trajectory=pkb_traj,
+            mode_id=effective_mode_id,
+            skill_id=active_skill_id,
+        )
+        done_payload = {
+            "type": "done",
+            "query_id": query_id,
+            "intent": intent,
+            "retrieval_mode": retrieval_mode,
+            "mode_id": effective_mode_id,
+            "sources": pkb_sources,
+            "trajectory": pkb_traj,
+        }
+        if active_skill_id:
+            done_payload["skill_id"] = active_skill_id
+        yield self._sse(done_payload)
+
+    def _stream_rag_or_direct(
+        self,
+        *,
+        model: Any,
+        sessions: dict,
+        session_lock: Any,
+        background_tasks: BackgroundTasks,
+        session_id: str,
+        query_id: str,
+        message: str,
+        max_length: int,
+        context_len: int,
+        temperature: float,
+        history_snapshot: list,
+        summary_snapshot: str,
+        memory_snapshot: dict[str, Any],
+        memory_block: str,
+        selected_doc_paths: list | None,
+        scope_doc_hashes: set | None,
+        scope: dict | None,
+        attachment: dict | None,
+        attachment_service: Any,
+        kb_enabled: bool,
+        kb_retrieval_enabled: bool,
+        effective_mode_id: str,
+        retrieval_mode: str,
+        intent: str,
+        skill_prompt: str | None,
+        active_skill_id: str | None,
+        personal_hits: list[dict[str, Any]],
+        user_id: str = "",
+    ):
+        """流式执行附件问答、常规学术检索（含双库联合）或直接回答。"""
+        assistant_full = ""
+        latest_summary = summary_snapshot
+        planned_queries = None
+        abstained = False
+        abstain_reason = ""
+        reference_images: list[Any] = []
+        reference_sources: list[dict[str, Any]] = []
+        attachment_context = None
+        direct_answer = False
+
         if effective_mode_id == "attachment" and attachment:
-            # 附件模式与知识库检索互斥：跳过查询规划，只解析附件上下文。
             intent = "attachment"
             planned_queries = None
             retrieval_mode = "attachment"
@@ -653,6 +867,7 @@ class ChatService:
                     message,
                     context_len=context_len,
                     history_text=history_text,
+                    owner_id=user_id,
                 )
             except ChatAttachmentError as exc:
                 yield from self._emit_error(
@@ -724,8 +939,6 @@ class ChatService:
                             intent = "general_overview"
                         planned_queries = list(plan.get("queries") or [])
                 except Exception as exc:
-                    # 认证类错误（API key 无效/缺失等）无法通过后续重试恢复，
-                    # 立即透传可操作的错误提示，避免继续跑完检索后才失败（此前被归为笼统的“内部错误”）。
                     if self._is_auth_error(exc):
                         error_msg, error_code = self._classify_error(exc)
                         yield from self._emit_error(
@@ -737,7 +950,6 @@ class ChatService:
                             error_msg=error_msg,
                         )
                         return
-                    # 规划失败时回退到旧分类；检索侧仍会自行生成查询。
                     logger.warning(f"query plan failed, fallback to intent classification: {exc}")
                     try:
                         intent = model.query_expander.classify_intent(message)
@@ -757,7 +969,6 @@ class ChatService:
                             f"intent classification failed, continue with unknown: {classify_exc}"
                         )
         else:
-            # 关闭知识库检索：不做查询规划，也不读取任何文档/标签范围。
             intent = "direct"
             planned_queries = None
             direct_answer = True
@@ -765,7 +976,6 @@ class ChatService:
             effective_mode_id = "direct"
 
         if direct_answer:
-            # 双保险：即使调用方残留了文档路径或范围哈希，也不传给检索链路。
             selected_doc_paths = []
             scope_doc_hashes = None
 
@@ -822,6 +1032,9 @@ class ChatService:
                 assistant_full += chunk
                 yield self._sse({"type": "delta", "content": chunk})
 
+            if personal_hits and not direct_answer and not attachment:
+                reference_sources = self._build_dual_kb_sources(reference_sources, personal_hits)
+
             mode_spec = default_mode_registry.get(effective_mode_id)
             rag_trajectory: list[dict[str, Any]] = []
             if mode_spec is None or mode_spec.supports_trajectory:
@@ -833,6 +1046,15 @@ class ChatService:
                     abstain_reason=abstain_reason,
                     retrieval_trail=retrieval_trail,
                 )
+                if personal_hits and not direct_answer and not attachment:
+                    rag_trajectory.append(
+                        {
+                            "kind": "outline",
+                            "label": "个人知识库补充检索",
+                            "detail": f"融合 {len(personal_hits)} 条个人文稿/笔记片段",
+                            "status": "ok",
+                        }
+                    )
 
             self._commit_turn(
                 model=model,
@@ -862,7 +1084,7 @@ class ChatService:
                 answer_length=len(assistant_full),
                 abstained=abstained,
             )
-            done_payload = {
+            done_payload: dict[str, Any] = {
                 "type": "done",
                 "query_id": query_id,
                 "intent": intent,

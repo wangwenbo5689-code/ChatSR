@@ -418,7 +418,7 @@ class RagRetrievalService(RagQueryExpansionMixin):
         )
         if references:
             return references
-        return self._run_filtered_pipeline(
+        references = self._run_filtered_pipeline(
             expanded_queries,
             allowed_doc_hashes,
             retriever_method="retrieve_parent_candidates",
@@ -429,6 +429,9 @@ class RagRetrievalService(RagQueryExpansionMixin):
             predicate=is_method_section_metadata,
             topn=36,
         )
+        if references:
+            return references
+        return self.run_fact_qa_pipeline(expanded_queries, allowed_doc_hashes)
 
     def run_experiment_results_pipeline(
         self, expanded_queries: list[str], allowed_doc_hashes: set[str] | None

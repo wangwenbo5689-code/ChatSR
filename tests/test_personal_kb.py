@@ -240,6 +240,28 @@ class PersonalKbServiceAndChatTests(unittest.TestCase):
         names = {t["name"] for t in tools_res["result"]["tools"]}
         self.assertIn("list_personal_docs", names)
         self.assertIn("search_personal_kb", names)
+        self.assertIn("create_personal_note", names)
+
+        create_res = mcp.handle_payload(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "create_personal_note",
+                    "arguments": {
+                        "title": "MCP 新建笔记",
+                        "content": "## 要点\n支持通过 MCP 写入个人知识库。",
+                        "category": "实验记录",
+                        "tags": ["MCP", "测试"],
+                    },
+                },
+            }
+        )
+        assert create_res is not None
+        self.assertFalse(create_res["result"]["isError"])
+        created = json.loads(create_res["result"]["content"][0]["text"])
+        self.assertEqual(created["document"]["title"], "MCP 新建笔记")
 
         search_res = mcp.handle_payload(
             {

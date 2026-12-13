@@ -1667,7 +1667,7 @@ class FastApiArchitectureRefactorTests(unittest.TestCase):
             "docling_use_ocr": True,
             "docling_table_structure": True,
             "query_expansion": False,
-            "chroma_persist_directory": "/tmp/chroma",
+            "chroma_persist_directory": os.path.join(tempfile.gettempdir(), "chatsr_test_chroma"),
         }
         base.update(overrides)
         return argparse.Namespace(**base)
