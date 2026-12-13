@@ -165,6 +165,24 @@ _TOOLS: list[dict[str, Any]] = [
             "required": ["query"],
         },
     },
+    {
+        "name": "create_personal_note",
+        "description": "向用户个人知识库新建一条科研笔记或实验记录，并自动完成分块与向量/全文索引。",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "笔记标题"},
+                "content": {"type": "string", "description": "Markdown 正文内容"},
+                "category": {"type": "string", "description": "分类名称（可选，默认科研笔记）"},
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "标签列表（可选）",
+                },
+            },
+            "required": ["title", "content"],
+        },
+    },
 ]
 
 
@@ -210,8 +228,18 @@ default_reader_cache = _ReaderCache()
 class ChatSRMcpServer:
     """无状态 JSON-RPC 2.0 分派器，持有 AppContext（或轻量测试替身）。"""
 
-    def __init__(self, context: Any):
+    def __init__(self, context: Any, user_id: str = ""):
         self.context = context
+        # 多用户模式下由 HTTP 端点注入当前登录用户，个人库工具一律按该用户隔离；
+        # 单机模式（auth_enabled=False）或本地 stdio 桥接时为空串，表示不限用户。
+        self.user_id = str(user_id or "")
+
+    def _personal_owner(self) -> str:
+        """返回个人库归属用户；开启认证却没拿到用户时拒绝，避免退化成全库访问。"""
+        auth_enabled = bool(getattr(getattr(self.context, "config", None), "auth_enabled", False))
+        if auth_enabled and not self.user_id:
+            raise RuntimeError("当前 MCP 会话未绑定用户，无法访问个人知识库")
+        return self.user_id
 
     def handle_payload(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(payload, dict):
@@ -351,6 +379,8 @@ class ChatSRMcpServer:
             return self._tool_list_personal_docs(args)
         if name == "search_personal_kb":
             return self._tool_search_personal_kb(args)
+        if name == "create_personal_note":
+            return self._tool_create_personal_note(args)
         raise ValueError(f"Unknown tool: {name}")
 
     def _require_retriever(self):
@@ -412,7 +442,9 @@ class ChatSRMcpServer:
         if not query:
             raise ValueError("query 不能为空")
         model, _ = self._require_retriever()
-        retrieval_svc = getattr(model, "_retrieval_service", None)
+        retrieval_svc = getattr(model, "retrieval_service", None) or getattr(
+            model, "_retrieval_service", None
+        )
         if retrieval_svc is None:
             raise RuntimeError("检索服务不可用")
         raw_hashes = args.get("doc_hashes")
@@ -558,6 +590,7 @@ class ChatSRMcpServer:
             category=str(args.get("category") or ""),
             page=1,
             page_size=max(1, min(int(args.get("limit") or 50), 200)),
+            user_id=self._personal_owner(),
         )
 
     def _tool_search_personal_kb(self, args: dict[str, Any]) -> dict[str, Any]:
@@ -573,8 +606,31 @@ class ChatSRMcpServer:
             query,
             top_k=max(1, min(int(args.get("top_k") or 6), 20)),
             category=str(args.get("category") or ""),
+            user_id=self._personal_owner(),
         )
         return {"query": query, "count": len(hits), "hits": hits}
+
+    def _tool_create_personal_note(self, args: dict[str, Any]) -> dict[str, Any]:
+        pkb = getattr(self.context, "personal_kb_service", None)
+        if pkb is None:
+            raise RuntimeError("PersonalKbService 不可用")
+        title = str(args.get("title") or "").strip()
+        content = str(args.get("content") or "").strip()
+        if not title or not content:
+            raise ValueError("title 和 content 不能为空")
+        category = str(args.get("category") or "科研笔记").strip() or "科研笔记"
+        raw_tags = args.get("tags")
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()] if isinstance(raw_tags, list) else []
+        model = getattr(self.context, "model", None)
+        doc = pkb.create_note(
+            model,
+            title=title,
+            content=content,
+            category=category,
+            tags=tags,
+            user_id=self._personal_owner(),
+        )
+        return {"ok": True, "document": doc}
 
     @staticmethod
     def _ok(req_id: Any, result: dict[str, Any]) -> dict[str, Any]:

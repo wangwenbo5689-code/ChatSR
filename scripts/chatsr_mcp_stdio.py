@@ -16,6 +16,12 @@ import urllib.request
 
 def main() -> int:
     endpoint = os.getenv("CHATSR_MCP_URL", "http://127.0.0.1:8000/mcp").strip()
+    # 开启多用户认证后 /mcp 需要登录态；把网页登录拿到的 token 放进
+    # CHATSR_MCP_TOKEN，桥接脚本以 Authorization: Bearer 方式带上。
+    token = os.getenv("CHATSR_MCP_TOKEN", "").strip()
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
@@ -23,7 +29,7 @@ def main() -> int:
         req = urllib.request.Request(
             endpoint,
             data=line.encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
             method="POST",
         )
         try:
@@ -34,6 +40,23 @@ def main() -> int:
                 if body:
                     sys.stdout.write(body + "\n")
                     sys.stdout.flush()
+        except urllib.error.HTTPError as exc:
+            # 401/403/429 等鉴权与节流错误：把服务端 detail 原样转成 MCP 错误。
+            try:
+                detail = json.loads(exc.read().decode("utf-8")).get("detail")
+            except Exception:  # noqa: BLE001
+                detail = exc.reason
+            try:
+                req_id = json.loads(line).get("id")
+            except Exception:  # noqa: BLE001
+                req_id = None
+            err = {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32001, "message": f"ChatSR MCP HTTP {exc.code}: {detail}"},
+            }
+            sys.stdout.write(json.dumps(err, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
         except urllib.error.URLError as exc:
             try:
                 parsed = json.loads(line)
