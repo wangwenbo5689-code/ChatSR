@@ -3,6 +3,8 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
+from collections.abc import Iterator, MutableMapping
 
 from loguru import logger
 
@@ -55,6 +57,7 @@ class SessionStore:
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS sessions (
                         id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL DEFAULT '',
                         title TEXT NOT NULL DEFAULT '新对话',
                         created_at INTEGER NOT NULL,
                         updated_at INTEGER NOT NULL,
@@ -68,9 +71,15 @@ class SessionStore:
                 }
                 if "meta" not in columns:
                     conn.execute("ALTER TABLE sessions ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'")
+                if "user_id" not in columns:
+                    conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS idx_sessions_updated
                     ON sessions(updated_at DESC)
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_sessions_user_updated
+                    ON sessions(user_id, updated_at DESC)
                 """)
                 conn.commit()
             finally:
@@ -142,6 +151,71 @@ class SessionStore:
         expiry_seconds = self.expiry_days * 24 * 60 * 60
         return current_time_sec - created_at_sec > expiry_seconds
 
+    def _row_to_session(self, row: sqlite3.Row) -> dict | None:
+        try:
+            history = self._normalize_history(json_loads_safe(row["history"]))
+        except Exception:
+            history = []
+        raw_meta = json_loads_safe(row["meta"])
+        parsed_meta = raw_meta if isinstance(raw_meta, dict) else {}
+        session_data = {
+            "user_id": str(row["user_id"] or "") if "user_id" in row.keys() else "",
+            "title": self._migrate_title(row["title"] or "新对话", history),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "history": history,
+            "summary": row["summary"] or "",
+            "meta": parsed_meta,
+        }
+        if self.is_session_expired(session_data):
+            return None
+        return session_data
+
+    def get_session_row(self, session_id: str) -> dict | None:
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    row = conn.execute(
+                        "SELECT * FROM sessions WHERE id = ?",
+                        (session_id,),
+                    ).fetchone()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.warning(f"failed to load session {session_id}: {exc}")
+            return None
+        if row is None:
+            return None
+        return self._row_to_session(row)
+
+    def list_session_ids(self) -> list[str]:
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    rows = conn.execute(
+                        "SELECT id FROM sessions ORDER BY updated_at DESC"
+                    ).fetchall()
+                finally:
+                    conn.close()
+            return [str(row["id"]) for row in rows]
+        except Exception as exc:
+            logger.warning(f"failed to list session ids: {exc}")
+            return []
+
+    def get_session(self, session_id: str) -> dict | None:
+        row = self.get_session_row(session_id)
+        if row is None:
+            return None
+        payload = self.get_session_payload({session_id: row}, session_id)
+        payload["created_at"] = row.get("created_at")
+        payload["updated_at"] = row.get("updated_at")
+        return payload
+
+    def create_cache(self, max_entries: int = 128) -> "SessionCache":
+        return SessionCache(self, max_entries=max_entries)
+
     def load(self) -> dict[str, dict]:
         try:
             with self._db_lock:
@@ -158,22 +232,8 @@ class SessionStore:
 
         sessions = {}
         for row in rows:
-            try:
-                history = self._normalize_history(json_loads_safe(row["history"]))
-            except Exception:
-                history = []
-            raw_meta = json_loads_safe(row["meta"])
-            parsed_meta = raw_meta if isinstance(raw_meta, dict) else {}
-
-            session_data = {
-                "title": self._migrate_title(row["title"] or "新对话", history),
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-                "history": history,
-                "summary": row["summary"] or "",
-                "meta": parsed_meta,
-            }
-            if self.is_session_expired(session_data):
+            session_data = self._row_to_session(row)
+            if session_data is None:
                 continue
             sessions[row["id"]] = session_data
 
@@ -183,6 +243,7 @@ class SessionStore:
     def _session_row(session_id: str, data: dict) -> tuple:
         return (
             session_id,
+            str(data.get("user_id") or ""),
             data.get("title", "新对话"),
             data.get("created_at", now_ms()),
             data.get("updated_at", now_ms()),
@@ -200,10 +261,10 @@ class SessionStore:
                 conn = self._connect()
                 try:
                     conn.execute(
-                        "INSERT INTO sessions (id, title, created_at, updated_at, history, summary, meta) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                        "INSERT INTO sessions (id, user_id, title, created_at, updated_at, history, summary, meta) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(id) DO UPDATE SET "
-                        "title=excluded.title, updated_at=excluded.updated_at, "
+                        "user_id=excluded.user_id, title=excluded.title, updated_at=excluded.updated_at, "
                         "history=excluded.history, summary=excluded.summary, meta=excluded.meta",
                         self._session_row(session_id, session_data),
                     )
@@ -226,8 +287,8 @@ class SessionStore:
                         self._session_row(sid, data) for sid, data in valid_sessions.items()
                     ]
                     conn.executemany(
-                        "INSERT INTO sessions (id, title, created_at, updated_at, history, summary, meta) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO sessions (id, user_id, title, created_at, updated_at, history, summary, meta) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                         rows,
                     )
                     conn.commit()
@@ -236,10 +297,11 @@ class SessionStore:
         except Exception as exc:
             logger.error(f"failed to save sessions: {exc}")
 
-    def ensure_session(self, sessions: dict[str, dict], session_id: str) -> dict:
+    def ensure_session(self, sessions: dict[str, dict], session_id: str, user_id: str = "") -> dict:
         current_ms = now_ms()
         if session_id not in sessions:
             sessions[session_id] = {
+                "user_id": str(user_id or ""),
                 "title": "新对话",
                 "updated_at": current_ms,
                 "created_at": current_ms,
@@ -249,6 +311,7 @@ class SessionStore:
             }
         else:
             sessions[session_id]["updated_at"] = current_ms
+            sessions[session_id].setdefault("user_id", str(user_id or ""))
             sessions[session_id].setdefault("created_at", current_ms)
             sessions[session_id].setdefault("summary", "")
             sessions[session_id].setdefault("meta", {})
@@ -262,7 +325,15 @@ class SessionStore:
         except ValueError:
             return False
 
-    def list_sessions(self, sessions: dict[str, dict]) -> list[dict]:
+    @staticmethod
+    def is_owned_by(session_data: dict | None, user_id: str) -> bool:
+        if not user_id:
+            return True
+        if not isinstance(session_data, dict):
+            return False
+        return str(session_data.get("user_id") or "") == user_id
+
+    def list_sessions(self, sessions: dict[str, dict], user_id: str | None = None) -> list[dict]:
         items = [
             {
                 "id": sid,
@@ -271,6 +342,7 @@ class SessionStore:
                 "message_count": len(info.get("history", [])) * 2,
             }
             for sid, info in sessions.items()
+            if user_id is None or not user_id or str(info.get("user_id") or "") == user_id
         ]
         items.sort(key=lambda item: item["updated_at"], reverse=True)
         return items
@@ -297,8 +369,8 @@ class SessionStore:
             "memory": normalize_session_memory((session.get("meta") or {}).get("memory")),
         }
 
-    def create_session(self, sessions: dict[str, dict], session_id: str) -> dict:
-        session = self.ensure_session(sessions, session_id)
+    def create_session(self, sessions: dict[str, dict], session_id: str, user_id: str = "") -> dict:
+        session = self.ensure_session(sessions, session_id, user_id=user_id)
         self.save_session(session_id, session)
         return session
 
@@ -326,12 +398,15 @@ class SessionStore:
         except Exception as exc:
             logger.error(f"failed to delete sessions {ids}: {exc}")
 
-    def clear_session_rows(self) -> None:
+    def clear_session_rows(self, user_id: str | None = None) -> None:
         try:
             with self._db_lock:
                 conn = self._connect()
                 try:
-                    conn.execute("DELETE FROM sessions")
+                    if user_id:
+                        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+                    else:
+                        conn.execute("DELETE FROM sessions")
                     conn.commit()
                 finally:
                     conn.close()
@@ -353,9 +428,60 @@ class SessionStore:
             self.delete_session_rows(deleted)
         return deleted
 
-    def clear_sessions(self, sessions: dict[str, dict]) -> None:
+    def clear_sessions(self, sessions: dict[str, dict], user_id: str | None = None) -> None:
+        if user_id:
+            target_ids = [
+                sid for sid, info in list(sessions.items()) if str(info.get("user_id") or "") == user_id
+            ]
+            for sid in target_ids:
+                sessions.pop(sid, None)
+            self.clear_session_rows(user_id=user_id)
+            return
         sessions.clear()
         self.clear_session_rows()
+
+    def delete_user_sessions(self, user_id: str) -> int:
+        """删除某用户的全部会话行（账号删除时级联清理）。"""
+        owner = str(user_id or "").strip()
+        if not owner:
+            return 0
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    cur = conn.execute("DELETE FROM sessions WHERE user_id = ?", (owner,))
+                    conn.commit()
+                    return int(cur.rowcount or 0)
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.warning(f"failed to delete sessions for user {owner}: {exc}")
+            return 0
+
+    def claim_unowned_sessions(self, sessions: dict[str, dict], user_id: str) -> int:
+        """首次初始化课题组管理员时，将此前单机模式下的历史会话归属给首位管理员。"""
+        if not user_id:
+            return 0
+        updated = 0
+        try:
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    cur = conn.execute(
+                        "UPDATE sessions SET user_id = ? WHERE user_id = '' OR user_id IS NULL",
+                        (user_id,),
+                    )
+                    updated = int(cur.rowcount or 0)
+                    conn.commit()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            logger.warning(f"failed to claim unowned sessions: {exc}")
+        for sid in list(sessions.keys()):
+            info = sessions.get(sid)
+            if isinstance(info, dict) and not str(info.get("user_id") or ""):
+                info["user_id"] = user_id
+        return updated
 
     def store_chat_turn(
         self,
@@ -537,3 +663,65 @@ def json_loads_safe(text) -> object:
         return json.loads(text)
     except Exception:
         return []
+
+
+class SessionCache(MutableMapping[str, dict]):
+    """以 SQLite SessionStore 为唯一事实来源的有界 LRU 会话缓存。"""
+
+    def __init__(self, store: SessionStore, max_entries: int = 128):
+        self._store = store
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.RLock()
+        self._cache: OrderedDict[str, dict] = OrderedDict()
+
+    def _put_locked(self, key: str, value: dict) -> None:
+        self._cache[key] = value
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._max_entries:
+            self._cache.popitem(last=False)
+
+    def __getitem__(self, key: str) -> dict:
+        with self._lock:
+            cached = self._cache.get(key)
+            if cached is not None:
+                self._cache.move_to_end(key)
+                return cached
+        loaded = self._store.get_session_row(key)
+        if loaded is None:
+            raise KeyError(key)
+        with self._lock:
+            existing = self._cache.get(key)
+            if existing is not None:
+                self._cache.move_to_end(key)
+                return existing
+            self._put_locked(key, loaded)
+            return loaded
+
+    def __setitem__(self, key: str, value: dict) -> None:
+        with self._lock:
+            self._put_locked(key, value)
+
+    def __delitem__(self, key: str) -> None:
+        with self._lock:
+            if key in self._cache:
+                del self._cache[key]
+                return
+        if self._store.get_session_row(key) is None:
+            raise KeyError(key)
+
+    def _all_ids(self) -> list[str]:
+        db_ids = self._store.list_session_ids()
+        seen = set(db_ids)
+        with self._lock:
+            extra = [k for k in self._cache.keys() if k not in seen]
+        return db_ids + extra
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._all_ids())
+
+    def __len__(self) -> int:
+        return len(self._all_ids())
+
+    def clear(self) -> None:
+        with self._lock:
+            self._cache.clear()

@@ -62,7 +62,7 @@ class ChatAttachmentService:
     # --------------------------------------------------------
     # 上传与存储
     # --------------------------------------------------------
-    def create_from_bytes(self, filename: str, data: bytes) -> dict[str, Any]:
+    def create_from_bytes(self, filename: str, data: bytes, *, owner_id: str = "") -> dict[str, Any]:
         display_name = self._safe_display_name(filename)
         ext = Path(display_name).suffix.lower()
         if ext not in self.allowed_exts:
@@ -90,6 +90,7 @@ class ChatAttachmentService:
         attachment_id = uuid.uuid4().hex
         record = {
             "id": attachment_id,
+            "owner_id": str(owner_id or ""),
             "filename": display_name,
             "ext": ext,
             "type_label": self._type_label(ext),
@@ -109,17 +110,39 @@ class ChatAttachmentService:
         )
         return self._public_info(record)
 
-    def get_public_info(self, attachment_id: str) -> dict[str, Any]:
-        return self._public_info(self._read_record(attachment_id))
+    def get_public_info(self, attachment_id: str, *, owner_id: str | None = None) -> dict[str, Any]:
+        return self._public_info(self._read_record(attachment_id, owner_id=owner_id))
 
-    def delete(self, attachment_id: str) -> bool:
-        record = self._read_record(attachment_id)
+    def delete(self, attachment_id: str, *, owner_id: str | None = None) -> bool:
+        record = self._read_record(attachment_id, owner_id=owner_id)
         path = self._record_path(record["id"])
         try:
             path.unlink(missing_ok=True)
             return True
         except OSError as exc:
             raise ChatAttachmentError(f"删除附件失败: {exc}") from exc
+
+    def delete_user_attachments(self, owner_id: str) -> int:
+        """删除某用户上传过的全部对话附件（账号删除时级联清理）。"""
+        owner = str(owner_id or "").strip()
+        if not owner:
+            return 0
+        removed = 0
+        for path in self.storage_dir.glob("*.json"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            if str(record.get("owner_id") or "") != owner:
+                continue
+            try:
+                if self.delete(str(record.get("id") or ""), owner_id=owner):
+                    removed += 1
+            except ChatAttachmentError as exc:
+                logger.warning(f"failed to delete attachment for user {owner}: {exc}")
+        return removed
 
     # --------------------------------------------------------
     # 附件上下文
@@ -131,8 +154,9 @@ class ChatAttachmentService:
         *,
         context_len: int = 10240,
         history_text: str = "",
+        owner_id: str | None = None,
     ) -> dict[str, Any]:
-        record = self._read_record(attachment_id)
+        record = self._read_record(attachment_id, owner_id=owner_id)
         pages = [
             (int(item.get("page") or 1), str(item.get("text") or ""))
             for item in record.get("pages") or []
@@ -315,7 +339,7 @@ class ChatAttachmentService:
     def _record_path(self, attachment_id: str) -> Path:
         return self.storage_dir / f"{attachment_id}.json"
 
-    def _read_record(self, attachment_id: str) -> dict[str, Any]:
+    def _read_record(self, attachment_id: str, *, owner_id: str | None = None) -> dict[str, Any]:
         attachment_id = str(attachment_id or "").strip()
         if not CHAT_ATTACHMENT_ID_RE.match(attachment_id):
             raise ChatAttachmentNotFound("附件不存在或已过期")
@@ -328,6 +352,10 @@ class ChatAttachmentService:
             raise ChatAttachmentNotFound("附件记录损坏或已过期") from exc
         if not isinstance(record, dict) or record.get("id") != attachment_id:
             raise ChatAttachmentNotFound("附件不存在或已过期")
+        if owner_id:
+            rec_owner = str(record.get("owner_id") or "")
+            if rec_owner and rec_owner != owner_id:
+                raise ChatAttachmentNotFound("附件不存在或已过期")
         return record
 
     def _write_record(self, record: dict[str, Any]) -> None:

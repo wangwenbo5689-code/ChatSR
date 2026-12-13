@@ -1,4 +1,5 @@
 import threading
+from collections.abc import MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -6,6 +7,7 @@ from fastapi import Request
 
 from app.api.app_config import ApiRuntimeConfig
 from app.core.rag_runtime import RagRuntime
+from app.services.auth_service import AuthService
 from app.services.chat_attachment_service import ChatAttachmentService
 from app.services.chat_service import ChatService
 from app.services.corpus_service import CorpusService
@@ -13,6 +15,7 @@ from app.services.embedding_lifecycle_service import EmbeddingLifecycleService
 from app.services.kb_service import KbService
 from app.services.personal_kb_service import PersonalKbService
 from app.services.session_store import SessionStore
+from app.services.upload_job_manager import UploadJobManager
 
 
 @dataclass
@@ -36,7 +39,9 @@ class AppContext:
     embedding_service: EmbeddingLifecycleService
     kb_service: KbService
     personal_kb_service: PersonalKbService
-    sessions: dict[str, dict[str, Any]]
+    sessions: MutableMapping[str, dict[str, Any]]
+    upload_job_manager: UploadJobManager
+    auth_service: AuthService
     model: RagRuntime | None = None
 
 
@@ -57,6 +62,10 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
         config.data_dir / "chat_uploads",
         max_file_size_mb=config.max_file_size_mb,
     )
+    auth_service = AuthService(
+        config.data_dir / "auth" / "users.db",
+        default_invite_code=config.auth_invite_code,
+    )
     return AppContext(
         config=config,
         session_lock=threading.Lock(),
@@ -68,7 +77,9 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
         embedding_service=EmbeddingLifecycleService(corpus_service),
         kb_service=kb_service,
         personal_kb_service=personal_kb_service,
-        sessions=session_store.load(),
+        sessions=session_store.create_cache(max_entries=128),
+        upload_job_manager=UploadJobManager(),
+        auth_service=auth_service,
     )
 
 

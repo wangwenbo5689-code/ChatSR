@@ -94,6 +94,10 @@ class ApiRuntimeConfig:
     server_host: str = "127.0.0.1"
     server_port: int = 8000
 
+    # -------- 多用户认证（默认为关闭，保持单机/测试兼容） --------
+    auth_enabled: bool = False
+    auth_invite_code: str = "LAB-CHATSR"
+
 
 # ============================================================
 # parse_runtime_args - CLI 参数解析
@@ -138,6 +142,24 @@ def parse_runtime_args():
         type=int,
         default=int(_env("CHATSR_PORT") or get_int(cfg, "port", 8000)),
         help="服务监听端口 (默认: 8000)",
+    )
+    auth_env = _env("CHATSR_AUTH_ENABLED")
+    auth_default = (
+        auth_env.strip().lower() in {"1", "true", "yes", "on"}
+        if auth_env is not None
+        else get_bool(cfg, "enabled", False)
+    )
+    parser.add_argument(
+        "--auth-enabled",
+        action=argparse.BooleanOptionalAction,
+        default=auth_default,
+        help="是否启用课题组多用户登录认证",
+    )
+    parser.add_argument(
+        "--auth-invite-code",
+        type=str,
+        default=_env("CHATSR_INVITE_CODE") or get_str(cfg, "invite_code", "LAB-CHATSR"),
+        help="学生自助注册邀请码",
     )
 
     # -------- 模型配置 --------
@@ -567,6 +589,9 @@ def build_runtime_config(args) -> ApiRuntimeConfig:
         # -------- HTTP 服务监听 --------
         server_host=getattr(args, "host", "127.0.0.1"),
         server_port=int(getattr(args, "port", 8000)),
+        # -------- 多用户认证 --------
+        auth_enabled=bool(getattr(args, "auth_enabled", False)),
+        auth_invite_code=str(getattr(args, "auth_invite_code", "LAB-CHATSR") or "LAB-CHATSR"),
         # -------- 文件上传配置 --------
         allowed_exts=DEFAULT_ALLOWED_EXTS,
         max_files_per_upload=DEFAULT_MAX_FILES_PER_UPLOAD,

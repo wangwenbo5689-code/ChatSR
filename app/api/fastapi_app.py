@@ -30,9 +30,11 @@ from app.api.app_config import build_runtime_config, parse_runtime_args
 from app.api.app_context import build_app_context
 from app.api.routes import (
     agent_router,
+    auth_router,
     chat_router,
     corpus_router,
     embedding_router,
+    export_router,
     kb_router,
     mcp_router,
     personal_kb_router,
@@ -223,6 +225,8 @@ def create_app(config=None):
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail, "status_code": exc.status_code},
+            # 保留 Retry-After 等业务必需的响应头（如登录节流 429）。
+            headers=getattr(exc, "headers", None),
         )
 
     @app.exception_handler(Exception)
@@ -264,11 +268,13 @@ def create_app(config=None):
     #    - chat_router: 流式问答（核心端点）
     # --------------------------------------------------------
     app.include_router(system_router)
+    app.include_router(auth_router)
     app.include_router(embedding_router)
     app.include_router(corpus_router)
     app.include_router(kb_router)
     app.include_router(agent_router)
     app.include_router(session_router)
+    app.include_router(export_router)
     app.include_router(chat_router)
     app.include_router(mcp_router)
     app.include_router(personal_kb_router)
@@ -311,6 +317,13 @@ def create_app(config=None):
         icon = frontend_dist / "favicon.ico"
         if icon.is_file():
             return FileResponse(str(icon))
+        return Response(status_code=204)
+
+    @app.get("/favicon.svg", include_in_schema=False)
+    def favicon_svg():
+        icon = frontend_dist / "favicon.svg"
+        if icon.is_file():
+            return FileResponse(str(icon), media_type="image/svg+xml")
         return Response(status_code=204)
 
     return app

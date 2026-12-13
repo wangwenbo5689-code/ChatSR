@@ -57,6 +57,7 @@ class PersonalKbService:
                     """
                     CREATE TABLE IF NOT EXISTS personal_documents (
                         doc_id TEXT PRIMARY KEY,
+                        user_id TEXT NOT NULL DEFAULT '',
                         title TEXT NOT NULL,
                         category TEXT NOT NULL DEFAULT '通用笔记',
                         tags TEXT NOT NULL DEFAULT '[]',
@@ -70,6 +71,17 @@ class PersonalKbService:
                         updated_at INTEGER NOT NULL
                     )
                     """
+                )
+                doc_cols = {
+                    row["name"]
+                    for row in conn.execute("PRAGMA table_info(personal_documents)").fetchall()
+                }
+                if "user_id" not in doc_cols:
+                    conn.execute(
+                        "ALTER TABLE personal_documents ADD COLUMN user_id TEXT NOT NULL DEFAULT ''"
+                    )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_personal_docs_user ON personal_documents(user_id, updated_at DESC)"
                 )
                 conn.execute(
                     """
@@ -135,6 +147,7 @@ class PersonalKbService:
         model: Any,
         *,
         doc_id: str,
+        user_id: str = "",
         title: str,
         category: str,
         chunks: list[dict[str, Any]],
@@ -155,6 +168,7 @@ class PersonalKbService:
                 metadatas=[
                     {
                         "doc_id": doc_id,
+                        "user_id": str(user_id or ""),
                         "doc_title": title,
                         "category": category,
                         "heading_path": c["heading_path"],
@@ -183,6 +197,7 @@ class PersonalKbService:
         model: Any,
         *,
         doc_id: str,
+        user_id: str = "",
         title: str,
         content: str,
         category: str,
@@ -195,6 +210,7 @@ class PersonalKbService:
         chunks = chunk_personal_document(content, title=title, category=category)
         now = _now_ms()
         created = created_at or now
+        clean_uid = str(user_id or "")
         title_tokens = " ".join(default_tokenize(f"{title} {category} {' '.join(tags)}"))
 
         with self._lock:
@@ -203,10 +219,11 @@ class PersonalKbService:
                 conn.execute(
                     """
                     INSERT INTO personal_documents (
-                        doc_id, title, category, tags, source_type, file_name, file_path,
+                        doc_id, user_id, title, category, tags, source_type, file_name, file_path,
                         content, chunk_count, char_count, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(doc_id) DO UPDATE SET
+                        user_id=excluded.user_id,
                         title=excluded.title,
                         category=excluded.category,
                         tags=excluded.tags,
@@ -220,6 +237,7 @@ class PersonalKbService:
                     """,
                     (
                         doc_id,
+                        clean_uid,
                         title,
                         category,
                         json.dumps(tags, ensure_ascii=False),
@@ -266,8 +284,15 @@ class PersonalKbService:
             finally:
                 conn.close()
 
-        self._sync_vectors(model, doc_id=doc_id, title=title, category=category, chunks=chunks)
-        return self.get_document(doc_id)
+        self._sync_vectors(
+            model,
+            doc_id=doc_id,
+            user_id=clean_uid,
+            title=title,
+            category=category,
+            chunks=chunks,
+        )
+        return self.get_document(doc_id, user_id=clean_uid)
 
     def create_note(
         self,
@@ -277,6 +302,7 @@ class PersonalKbService:
         content: str,
         category: str = "通用笔记",
         tags: list[str] | str | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
         clean_title = str(title or "").strip()
         if not clean_title:
@@ -288,6 +314,7 @@ class PersonalKbService:
         return self._upsert_document(
             model,
             doc_id=doc_id,
+            user_id=user_id,
             title=clean_title[:120],
             content=clean_content,
             category=str(category or "通用笔记").strip()[:32] or "通用笔记",
@@ -303,6 +330,7 @@ class PersonalKbService:
         raw_bytes: bytes,
         category: str = "个人资料",
         tags: list[str] | str | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
         clean_name = Path(filename or "document.txt").name
         ext = Path(clean_name).suffix.lower()
@@ -322,6 +350,7 @@ class PersonalKbService:
         return self._upsert_document(
             model,
             doc_id=doc_id,
+            user_id=user_id,
             title=title[:120],
             content=text,
             category=str(category or "个人资料").strip()[:32] or "个人资料",
@@ -340,8 +369,9 @@ class PersonalKbService:
         content: str | None = None,
         category: str | None = None,
         tags: list[str] | str | None = None,
+        user_id: str = "",
     ) -> dict[str, Any]:
-        current = self.get_document(doc_id)
+        current = self.get_document(doc_id, user_id=user_id)
         next_title = str(title).strip()[:120] if title is not None and str(title).strip() else current["title"]
         next_content = str(content).strip() if content is not None and str(content).strip() else current["content"]
         next_category = (
@@ -353,6 +383,7 @@ class PersonalKbService:
         return self._upsert_document(
             model,
             doc_id=doc_id,
+            user_id=current.get("user_id", user_id),
             title=next_title,
             content=next_content,
             category=next_category,
@@ -363,11 +394,12 @@ class PersonalKbService:
             created_at=current["created_at"],
         )
 
-    def reindex_document(self, model: Any, doc_id: str) -> dict[str, Any]:
-        current = self.get_document(doc_id)
+    def reindex_document(self, model: Any, doc_id: str, *, user_id: str = "") -> dict[str, Any]:
+        current = self.get_document(doc_id, user_id=user_id)
         return self._upsert_document(
             model,
             doc_id=doc_id,
+            user_id=current.get("user_id", user_id),
             title=current["title"],
             content=current["content"],
             category=current["category"],
@@ -378,13 +410,20 @@ class PersonalKbService:
             created_at=current["created_at"],
         )
 
-    def delete_document(self, model: Any, doc_id: str) -> bool:
+    def delete_document(self, model: Any, doc_id: str, *, user_id: str = "") -> bool:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute(
-                    "SELECT file_path FROM personal_documents WHERE doc_id = ?", (doc_id,)
-                ).fetchone()
+                if user_id:
+                    row = conn.execute(
+                        "SELECT file_path FROM personal_documents WHERE doc_id = ? AND user_id = ?",
+                        (doc_id, user_id),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "SELECT file_path FROM personal_documents WHERE doc_id = ?",
+                        (doc_id,),
+                    ).fetchone()
                 if row is None:
                     return False
                 file_path = str(row["file_path"] or "").strip()
@@ -402,13 +441,42 @@ class PersonalKbService:
         self._delete_vectors(model, doc_id)
         return True
 
-    def get_document(self, doc_id: str) -> dict[str, Any]:
+    def delete_user_documents(self, model: Any, user_id: str) -> int:
+        """删除某用户的全部个人库文档（含文件与向量），用于账号删除级联清理。"""
+        owner = str(user_id or "").strip()
+        if not owner:
+            return 0
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute(
-                    "SELECT * FROM personal_documents WHERE doc_id = ?", (doc_id,)
-                ).fetchone()
+                rows = conn.execute(
+                    "SELECT doc_id FROM personal_documents WHERE user_id = ?", (owner,)
+                ).fetchall()
+            finally:
+                conn.close()
+        removed = 0
+        for row in rows:
+            try:
+                if self.delete_document(model, str(row["doc_id"]), user_id=owner):
+                    removed += 1
+            except Exception as exc:  # noqa: BLE001 - 单篇失败不阻断整体清理
+                logger.warning(f"failed to delete personal doc {row['doc_id']}: {exc}")
+        return removed
+
+    def get_document(self, doc_id: str, *, user_id: str = "") -> dict[str, Any]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if user_id:
+                    row = conn.execute(
+                        "SELECT * FROM personal_documents WHERE doc_id = ? AND user_id = ?",
+                        (doc_id, user_id),
+                    ).fetchone()
+                else:
+                    row = conn.execute(
+                        "SELECT * FROM personal_documents WHERE doc_id = ?",
+                        (doc_id,),
+                    ).fetchone()
                 if row is None:
                     raise KeyError(f"未找到个人资料：{doc_id}")
                 chunk_rows = conn.execute(
@@ -420,6 +488,7 @@ class PersonalKbService:
                 conn.close()
         return {
             "doc_id": row["doc_id"],
+            "user_id": str(row["user_id"] or "") if "user_id" in row.keys() else "",
             "title": row["title"],
             "category": row["category"],
             "tags": json.loads(row["tags"] or "[]"),
@@ -442,15 +511,24 @@ class PersonalKbService:
         tag: str = "",
         page: int = 1,
         page_size: int = 50,
+        user_id: str = "",
     ) -> dict[str, Any]:
         with self._lock:
             conn = self._connect()
             try:
-                rows = conn.execute(
-                    "SELECT doc_id, title, category, tags, source_type, file_name, "
-                    "chunk_count, char_count, created_at, updated_at, substr(content, 1, 180) AS preview "
-                    "FROM personal_documents ORDER BY updated_at DESC"
-                ).fetchall()
+                if user_id:
+                    rows = conn.execute(
+                        "SELECT doc_id, title, category, tags, source_type, file_name, "
+                        "chunk_count, char_count, created_at, updated_at, substr(content, 1, 180) AS preview "
+                        "FROM personal_documents WHERE user_id = ? ORDER BY updated_at DESC",
+                        (user_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT doc_id, title, category, tags, source_type, file_name, "
+                        "chunk_count, char_count, created_at, updated_at, substr(content, 1, 180) AS preview "
+                        "FROM personal_documents ORDER BY updated_at DESC"
+                    ).fetchall()
             finally:
                 conn.close()
 
@@ -492,24 +570,41 @@ class PersonalKbService:
             "items": filtered[start : start + safe_size],
         }
 
-    def overview(self, model: Any = None) -> dict[str, Any]:
+    def overview(self, model: Any = None, *, user_id: str = "") -> dict[str, Any]:
         with self._lock:
             conn = self._connect()
             try:
-                doc_count = conn.execute("SELECT COUNT(*) FROM personal_documents").fetchone()[0]
-                chunk_count = conn.execute("SELECT COUNT(*) FROM personal_chunks").fetchone()[0]
-                cat_rows = conn.execute(
-                    "SELECT category, COUNT(*) AS cnt FROM personal_documents GROUP BY category ORDER BY cnt DESC"
-                ).fetchall()
+                if user_id:
+                    doc_count = conn.execute(
+                        "SELECT COUNT(*) FROM personal_documents WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchone()[0]
+                    chunk_count = conn.execute(
+                        "SELECT COUNT(*) FROM personal_chunks c "
+                        "JOIN personal_documents d ON d.doc_id = c.doc_id WHERE d.user_id = ?",
+                        (user_id,),
+                    ).fetchone()[0]
+                    cat_rows = conn.execute(
+                        "SELECT category, COUNT(*) AS cnt FROM personal_documents "
+                        "WHERE user_id = ? GROUP BY category ORDER BY cnt DESC",
+                        (user_id,),
+                    ).fetchall()
+                else:
+                    doc_count = conn.execute("SELECT COUNT(*) FROM personal_documents").fetchone()[0]
+                    chunk_count = conn.execute("SELECT COUNT(*) FROM personal_chunks").fetchone()[0]
+                    cat_rows = conn.execute(
+                        "SELECT category, COUNT(*) AS cnt FROM personal_documents GROUP BY category ORDER BY cnt DESC"
+                    ).fetchall()
             finally:
                 conn.close()
-        vector_count = 0
-        collection = self._get_chroma_collection(model)
-        if collection is not None:
-            try:
-                vector_count = int(collection.count())
-            except Exception:
-                vector_count = 0
+        vector_count = int(chunk_count) if user_id else 0
+        if not user_id:
+            collection = self._get_chroma_collection(model)
+            if collection is not None:
+                try:
+                    vector_count = int(collection.count())
+                except Exception:
+                    vector_count = 0
         return {
             "documents": int(doc_count),
             "chunks": int(chunk_count),
@@ -517,6 +612,33 @@ class PersonalKbService:
             "categories": [{"name": r["category"], "count": int(r["cnt"])} for r in cat_rows],
             "supported_exts": list(SUPPORTED_PERSONAL_EXTS),
         }
+
+    def claim_unowned_documents(self, model: Any, user_id: str) -> int:
+        """首次初始化课题组管理员时，将此前单机模式下的个人知识库资料归属给首位管理员。"""
+        if not user_id:
+            return 0
+        doc_ids: list[str] = []
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT doc_id FROM personal_documents WHERE user_id = '' OR user_id IS NULL"
+                ).fetchall()
+                doc_ids = [str(r["doc_id"]) for r in rows]
+                if doc_ids:
+                    conn.execute(
+                        "UPDATE personal_documents SET user_id = ? WHERE user_id = '' OR user_id IS NULL",
+                        (user_id,),
+                    )
+                    conn.commit()
+            finally:
+                conn.close()
+        for did in doc_ids:
+            try:
+                self.reindex_document(model, did, user_id=user_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"认领个人知识库文档向量同步失败 doc={did}: {exc}")
+        return len(doc_ids)
 
     def search(
         self,
@@ -526,6 +648,7 @@ class PersonalKbService:
         top_k: int = 6,
         category: str = "",
         doc_ids: list[str] | None = None,
+        user_id: str = "",
     ) -> list[dict[str, Any]]:
         """混合检索个人知识库：Chroma 稠密向量 + SQLite FTS5 BM25 → RRF 融合 → 可选重排。"""
         clean_query = str(query or "").strip()
@@ -534,6 +657,26 @@ class PersonalKbService:
         limit = max(1, min(int(top_k or 6), 20))
         pool_size = max(limit * 3, 18)
         allowed_ids = sorted({str(d).strip() for d in (doc_ids or []) if str(d).strip()})
+        if user_id:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    user_rows = conn.execute(
+                        "SELECT doc_id FROM personal_documents WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                finally:
+                    conn.close()
+            user_doc_ids = [str(r["doc_id"]) for r in user_rows]
+            if not user_doc_ids:
+                return []
+            if allowed_ids:
+                user_set = set(user_doc_ids)
+                allowed_ids = [d for d in allowed_ids if d in user_set]
+                if not allowed_ids:
+                    return []
+            else:
+                allowed_ids = user_doc_ids
         allowed_set = set(allowed_ids)
 
         # 1) SQLite FTS5 词法召回
@@ -572,6 +715,8 @@ class PersonalKbService:
                 total_vec = int(collection.count())
                 if total_vec > 0:
                     where_filters: list[dict[str, Any]] = []
+                    if user_id:
+                        where_filters.append({"user_id": user_id})
                     if category:
                         where_filters.append({"category": category})
                     if allowed_ids:
