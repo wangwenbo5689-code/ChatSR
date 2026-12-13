@@ -103,6 +103,23 @@ export interface KbDedupeResult {
   after_total: number;
 }
 
+export interface KbDeleteResult {
+  ok: boolean;
+  doc_id: string;
+  file_name?: string;
+  deleted_vectors: Record<string, number>;
+  deleted_file: boolean;
+  removed_metadata: boolean;
+}
+
+export interface KbBatchDeleteResult {
+  ok: boolean;
+  deleted_count: number;
+  deleted_file_count: number;
+  deleted_ids: string[];
+  failed: { doc_id: string; detail: string }[];
+}
+
 export function fetchOverview() {
   return getJson<KbOverview>("/api/kb/overview");
 }
@@ -135,10 +152,17 @@ export async function updateDocument(docId: string, patch: Record<string, unknow
 }
 
 export async function deleteDocument(docId: string, deleteFile: boolean) {
-  return sendJson(
+  return sendJson<KbDeleteResult>(
     `/api/kb/documents/${docId}?delete_file=${deleteFile ? "true" : "false"}`,
     "DELETE",
   );
+}
+
+export async function batchDeleteDocuments(docIds: string[], deleteFile: boolean) {
+  return sendJson<KbBatchDeleteResult>("/api/kb/documents/batch-delete", "POST", {
+    doc_ids: docIds,
+    delete_file: deleteFile,
+  });
 }
 
 export async function reindexDocument(docId: string) {

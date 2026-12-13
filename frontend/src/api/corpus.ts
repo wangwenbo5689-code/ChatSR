@@ -14,6 +14,19 @@ export async function fetchCorpusFiles() {
   return data.files;
 }
 
+export interface AsyncUploadJob {
+  ok: boolean;
+  job_id: string;
+  status: "running" | "done" | "error";
+  total: number;
+  processed: number;
+  current_file: string;
+  added: number;
+  skipped: number;
+  failed: { filename: string; detail: string }[];
+  error: string;
+}
+
 export async function uploadFiles(files: File[]) {
   const form = new FormData();
   files.forEach((file) => form.append("files", file, file.name));
@@ -24,4 +37,14 @@ export async function uploadFiles(files: File[]) {
     message?: string;
     detail?: string;
   }>("/api/upload", form);
+}
+
+export async function uploadFilesAsync(files: File[]) {
+  const form = new FormData();
+  files.forEach((file) => form.append("files", file, file.name));
+  return sendForm<{ ok: boolean; job_id: string; total: number }>("/api/upload/async", form);
+}
+
+export function fetchUploadJob(jobId: string) {
+  return getJson<AsyncUploadJob>(`/api/upload/jobs/${encodeURIComponent(jobId)}`);
 }

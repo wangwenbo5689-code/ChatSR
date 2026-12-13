@@ -10,7 +10,15 @@ export class ApiError extends Error {
   }
 }
 
-async function parseError(response: Response): Promise<ApiError> {
+async function parseError(response: Response, url = ""): Promise<ApiError> {
+  if (
+    response.status === 401 &&
+    typeof window !== "undefined" &&
+    typeof window.dispatchEvent === "function" &&
+    !url.startsWith("/api/auth/")
+  ) {
+    window.dispatchEvent(new CustomEvent("chatsr:unauthorized"));
+  }
   let detail = `请求失败（HTTP ${response.status}）`;
   try {
     const body = await response.json();
@@ -25,7 +33,7 @@ async function parseError(response: Response): Promise<ApiError> {
 
 export async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
   const response = await fetch(url, { signal });
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) throw await parseError(response, url);
   return (await response.json()) as T;
 }
 
@@ -39,7 +47,7 @@ export async function sendJson<T>(
     headers: payload ? { "Content-Type": "application/json" } : undefined,
     body: payload ? JSON.stringify(payload) : undefined,
   });
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) throw await parseError(response, url);
   return (await response.json()) as T;
 }
 
@@ -49,12 +57,12 @@ export async function sendForm<T>(
   method: "POST" | "PATCH" = "POST",
 ): Promise<T> {
   const response = await fetch(url, { method, body: form });
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) throw await parseError(response, url);
   return (await response.json()) as T;
 }
 
 export async function download(url: string): Promise<Blob> {
   const response = await fetch(url);
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) throw await parseError(response, url);
   return await response.blob();
 }

@@ -3,6 +3,7 @@ import { NButton, NDropdown, NEmpty } from "naive-ui";
 import { computed, h, ref } from "vue";
 import {
   AdjustmentsHorizontalIcon,
+  ArrowDownTrayIcon,
   ChatBubbleLeftIcon,
   CheckIcon,
   EllipsisHorizontalIcon,
@@ -23,6 +24,7 @@ const props = defineProps<{
   managing: boolean;
   selectedSessionIds: string[];
   compact?: boolean;
+  newChatDisabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -36,6 +38,7 @@ const emit = defineEmits<{
   (e: "toggle-manage"): void;
   (e: "toggle-select", id: string): void;
   (e: "batch-remove", ids: string[]): void;
+  (e: "export-session", session: SessionItem, format: "md" | "docx"): void;
 }>();
 
 const keyword = ref("");
@@ -53,6 +56,16 @@ const manageOptions = [
     icon: () => h(PencilSquareIcon, { class: "ow-icon ow-icon-sm" }),
   },
   {
+    label: "导出会话 (Markdown)",
+    key: "export-md",
+    icon: () => h(ArrowDownTrayIcon, { class: "ow-icon ow-icon-sm" }),
+  },
+  {
+    label: "导出会话 (Word)",
+    key: "export-docx",
+    icon: () => h(ArrowDownTrayIcon, { class: "ow-icon ow-icon-sm" }),
+  },
+  {
     label: "删除当前会话",
     key: "remove",
     icon: () => h(TrashIcon, { class: "ow-icon ow-icon-sm" }),
@@ -68,6 +81,8 @@ const manageOptions = [
 function onManage(key: string) {
   const current = props.sessions.find((item) => item.id === props.activeId);
   if (key === "rename" && current) emit("rename", current);
+  if (key === "export-md" && current) emit("export-session", current, "md");
+  if (key === "export-docx" && current) emit("export-session", current, "docx");
   if (key === "remove" && current) emit("remove", current);
   if (key === "clear") emit("clear-all");
 }
@@ -88,8 +103,9 @@ function requestBatchRemove() {
       <button
         type="button"
         class="new-chat-pill is-icon-only"
-        title="发起新对话"
+        :title="newChatDisabled ? '当前已是空白新对话' : '发起新对话'"
         aria-label="发起新对话"
+        :disabled="newChatDisabled"
         @click="emit('create')"
       >
         <PlusIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
@@ -258,12 +274,17 @@ function requestBatchRemove() {
   transition: background 0.16s ease, transform 0.12s ease;
 }
 
-.new-chat-pill:hover {
+.new-chat-pill:hover:not(:disabled) {
   background: #d3dbe5;
 }
 
-.new-chat-pill:active {
+.new-chat-pill:active:not(:disabled) {
   transform: scale(0.98);
+}
+
+.new-chat-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .new-chat-pill.is-icon-only {

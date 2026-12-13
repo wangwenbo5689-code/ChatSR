@@ -669,17 +669,6 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.head-hint {
-  font-weight: 400;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--chatsr-faint);
-  white-space: normal;
-}
-
 .card-title {
   font-family: var(--chatsr-font-display);
   font-size: 18px;
@@ -738,13 +727,6 @@ onBeforeUnmount(() => {
   letter-spacing: 0;
   color: var(--chatsr-text-secondary);
   text-transform: none;
-}
-
-.field-hint {
-  margin: 6px 0 0;
-  font-size: 13.5px;
-  line-height: 1.65;
-  color: var(--chatsr-faint);
 }
 
 .slider-field {

@@ -2,14 +2,11 @@
 import {
   NAlert,
   NButton,
-  NCard,
   NForm,
   NFormItem,
   NInput,
   NInputNumber,
-  NPopconfirm,
   NSelect,
-  NSpin,
   NTag,
   useMessage,
 } from "naive-ui";
@@ -19,10 +16,6 @@ import {
   ArrowsUpDownIcon,
   CircleStackIcon,
   CpuChipIcon,
-  PlusIcon,
-  RectangleStackIcon,
-  SignalIcon,
-  XMarkIcon,
 } from "@heroicons/vue/24/outline";
 
 import {
@@ -52,8 +45,14 @@ import type {
   RerankProfile,
   RerankSettings,
 } from "../api/system";
-import InfoTip from "../components/InfoTip.vue";
 import PageHeader from "../components/PageHeader.vue";
+import ModelEditorShell from "../components/settings/ModelEditorShell.vue";
+import ModelProfilesCard, {
+  type ModelProfileCardItem,
+} from "../components/settings/ModelProfilesCard.vue";
+import ModelStatusCard, {
+  type ModelStatusRow,
+} from "../components/settings/ModelStatusCard.vue";
 import { formatTime } from "../state";
 
 type ModelTab = "llm" | "embedding" | "rerank";
@@ -768,6 +767,145 @@ const isAnyLoading = computed(() =>
       : rerankLoading.value,
 );
 
+const llmProfileItems = computed<ModelProfileCardItem[]>(() =>
+  profiles.value.map((p) => ({
+    id: p.id,
+    name: p.name,
+    is_active: p.is_active,
+    subtitle: `${typeLabel(p.gen_model_type)} · ${p.gen_model_name}`,
+    baseUrl: p.api_base_url,
+    meta: `密钥 ${p.api_key_masked || "未配置"} · 超时 ${p.api_timeout} 秒`,
+    deleteConfirm: `确定删除「${p.name}」？仅删除保存的配置，当前运行模型不会因此切换。`,
+  })),
+);
+
+const llmStatusRows = computed<ModelStatusRow[]>(() => [
+  { label: "模型类型", value: current.value?.gen_model_type || "—" },
+  { label: "模型名", value: current.value?.gen_model_name || "—" },
+  { label: "协议", value: current.value?.api_protocol || "—" },
+  { label: "Base URL", value: current.value?.api_base_url || "—", mono: true },
+  { label: "API Key", value: current.value?.api_key_masked || "未配置" },
+  { label: "超时", value: `${current.value?.api_timeout ?? "—"} 秒` },
+  { label: "当前应用配置", value: activeProfile.value?.name || "未关联配置档案" },
+  {
+    label: "页面配置",
+    value: current.value?.profile_count ? `已保存 ${current.value.profile_count} 个配置` : "尚未保存",
+    muted: current.value?.settings_updated_at
+      ? `（${formatTime(current.value.settings_updated_at)}）`
+      : undefined,
+  },
+]);
+
+const embProfileItems = computed<ModelProfileCardItem[]>(() =>
+  embProfiles.value.map((p) => ({
+    id: p.id,
+    name: p.name,
+    is_active: p.is_active,
+    subtitle: `${p.embedding_provider === "api" ? "API" : "本地"} · ${p.embedding_model_name}`,
+    baseUrl: p.embedding_provider === "api" ? p.embedding_api_base_url : undefined,
+    meta: `${p.has_api_key ? `密钥 ${p.api_key_masked} · ` : ""}超时 ${p.embedding_api_timeout} 秒 · Batch ${p.embedding_batch_size}`,
+    deleteConfirm: `删除配置「${p.name}」？不会立即中断当前正在运行的嵌入模型。`,
+  })),
+);
+
+const embStatusRows = computed<ModelStatusRow[]>(() => [
+  { label: "后端类型", value: embCurrent.value?.embedding_provider || "—" },
+  { label: "当前模型", value: embCurrent.value?.embedding_model_name || "—", mono: true },
+  { label: "Base URL", value: embCurrent.value?.embedding_api_base_url || "—", mono: true },
+  { label: "API Key", value: embCurrent.value?.api_key_masked || "未配置" },
+  {
+    label: "超时 / 批大小",
+    value: `${embCurrent.value?.embedding_api_timeout ?? "—"} 秒 · Batch ${embCurrent.value?.embedding_batch_size ?? "—"}`,
+  },
+  {
+    label: "磁盘索引指纹",
+    value: embCurrent.value?.index_fingerprint?.model || "尚未记录",
+    muted: embCurrent.value?.index_fingerprint?.dimension
+      ? `（${embCurrent.value.index_fingerprint.dimension} 维）`
+      : undefined,
+  },
+  { label: "当前应用配置", value: embActiveProfile.value?.name || "未关联配置档案" },
+  {
+    label: "页面配置",
+    value: embCurrent.value?.profile_count
+      ? `已保存 ${embCurrent.value.profile_count} 个配置`
+      : "尚未保存",
+    muted: embCurrent.value?.settings_updated_at
+      ? `（${formatTime(embCurrent.value.settings_updated_at)}）`
+      : undefined,
+  },
+]);
+
+const rerankProfileItems = computed<ModelProfileCardItem[]>(() =>
+  rerankProfiles.value.map((p) => ({
+    id: p.id,
+    name: p.name,
+    is_active: p.is_active,
+    subtitle:
+      p.rerank_provider === "api"
+        ? `API · ${p.rerank_api_model}`
+        : p.rerank_provider === "none"
+          ? "禁用重排"
+          : `本地 · ${p.rerank_model_name}`,
+    baseUrl: p.rerank_provider === "api" ? p.rerank_api_base_url : undefined,
+    meta: `${p.has_api_key ? `密钥 ${p.api_key_masked} · ` : ""}超时 ${p.rerank_api_timeout} 秒`,
+    deleteConfirm: `删除配置「${p.name}」？不会立即中断当前正在运行的重排模型。`,
+  })),
+);
+
+const rerankStatusRows = computed<ModelStatusRow[]>(() => [
+  { label: "后端类型", value: rerankCurrent.value?.rerank_provider || "—" },
+  {
+    label: "当前模型",
+    value:
+      rerankCurrent.value?.rerank_provider === "api"
+        ? rerankCurrent.value?.rerank_api_model || "—"
+        : rerankCurrent.value?.rerank_provider === "none"
+          ? "已关闭"
+          : rerankCurrent.value?.rerank_model_name || "—",
+    mono: true,
+  },
+  { label: "Base URL", value: rerankCurrent.value?.rerank_api_base_url || "—", mono: true },
+  { label: "API Key", value: rerankCurrent.value?.api_key_masked || "未配置" },
+  { label: "超时", value: `${rerankCurrent.value?.rerank_api_timeout ?? "—"} 秒` },
+  { label: "当前应用配置", value: rerankActiveProfile.value?.name || "未关联配置档案" },
+  {
+    label: "页面配置",
+    value: rerankCurrent.value?.profile_count
+      ? `已保存 ${rerankCurrent.value.profile_count} 个配置`
+      : "尚未保存",
+    muted: rerankCurrent.value?.settings_updated_at
+      ? `（${formatTime(rerankCurrent.value.settings_updated_at)}）`
+      : undefined,
+  },
+]);
+
+function handleProfileAction(
+  kind: "llm" | "embedding" | "rerank",
+  action: "edit" | "apply" | "delete",
+  id: string,
+) {
+  if (kind === "llm") {
+    const target = profiles.value.find((p) => p.id === id);
+    if (!target) return;
+    if (action === "edit") selectProfile(target, true);
+    else if (action === "apply") void applyProfile(target);
+    else void removeProfile(target);
+  } else if (kind === "embedding") {
+    const target = embProfiles.value.find((p) => p.id === id);
+    if (!target) return;
+    if (action === "edit") editEmbProfile(target);
+    else if (action === "apply") void applyEmbProfile(target);
+    else void removeEmbProfile(target);
+  } else {
+    const target = rerankProfiles.value.find((p) => p.id === id);
+    if (!target) return;
+    if (action === "edit") editRerankProfile(target);
+    else if (action === "apply") void applyRerankProfileAction(target);
+    else void removeRerankProfile(target);
+  }
+}
+
 onMounted(() => {
   void loadSettings();
   void loadEmbeddingSettings();
@@ -842,22 +980,23 @@ onMounted(() => {
     <!-- Tab 1: 生成模型 (LLM)                                              -->
     <!-- ================================================================== -->
     <div v-if="activeTab === 'llm'" class="llm-grid" :class="{ 'is-editing': editorVisible }">
-      <NCard v-if="editorVisible" size="small" class="config-card">
-        <template #header>
-          <div class="card-head card-head--spread">
-            <div class="card-head">
-              <CpuChipIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">{{ editingProfile ? "编辑生成模型 API" : "新建生成模型 API" }}</span>
-              <InfoTip :text="formModeHint" />
-            </div>
-            <NButton size="small" quaternary @click="closeEditor">
-              <template #icon><XMarkIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
-              收起
-            </NButton>
-          </div>
-        </template>
-
-        <NSpin :show="loading">
+      <ModelEditorShell
+        v-if="editorVisible"
+        :icon="CpuChipIcon"
+        :title="editingProfile ? '编辑生成模型 API' : '新建生成模型 API'"
+        :tip="formModeHint"
+        :loading="loading"
+        :presets="presets"
+        :testing="testing"
+        :saving="saving"
+        :saving-apply="savingApply"
+        :test-result="testResult"
+        @close="closeEditor"
+        @preset="(label) => { const p = presets.find((i) => i.label === label); if (p) usePreset(p); }"
+        @test="testConnection"
+        @save="saveSettings"
+      >
+        <template #alerts>
           <NAlert
             v-if="apiModeHint"
             type="info"
@@ -873,234 +1012,82 @@ onMounted(() => {
           >
             检测到环境变量已覆盖{{ current.environment_overrides.join("、") }}。当前运行使用页面配置；重启后环境变量仍优先于页面设置。
           </NAlert>
+        </template>
 
-          <div class="preset-row">
-            <span class="field-label">常用服务</span>
-            <div class="preset-buttons">
-              <NButton
-                v-for="preset in presets"
-                :key="preset.label"
-                size="tiny"
-                secondary
-                @click="usePreset(preset)"
-              >
-                {{ preset.label }}
-              </NButton>
-            </div>
-          </div>
-
-          <NForm label-placement="top" :show-feedback="false" class="llm-form">
-            <div class="form-grid">
-              <NFormItem class="form-span-2" label="配置名称">
+        <NForm label-placement="top" :show-feedback="false" class="llm-form">
+          <div class="form-grid">
+            <NFormItem class="form-span-2" label="配置名称">
+              <NInput
+                v-model:value="form.profile_name"
+                placeholder="例如：DeepSeek 主力（留空自动命名）"
+                :maxlength="60"
+              />
+            </NFormItem>
+            <NFormItem label="模型类型">
+              <NSelect v-model:value="form.gen_model_type" :options="modelTypeOptions" />
+            </NFormItem>
+            <NFormItem label="接口协议">
+              <NSelect v-model:value="form.api_protocol" :options="protocolOptions" />
+            </NFormItem>
+            <NFormItem class="form-span-2" label="Base URL">
+              <NInput v-model:value="form.api_base_url" placeholder="https://api.deepseek.com" />
+            </NFormItem>
+            <NFormItem class="form-span-2" label="模型名">
+              <NInput v-model:value="form.gen_model_name" placeholder="deepseek-chat" />
+            </NFormItem>
+            <NFormItem class="form-span-2" label="API Key">
+              <div class="key-field">
                 <NInput
-                  v-model:value="form.profile_name"
-                  placeholder="例如：DeepSeek 主力（留空自动命名）"
-                  :maxlength="60"
+                  v-model:value="form.api_key"
+                  type="password"
+                  show-password-on="click"
+                  :placeholder="keyHint"
                 />
-              </NFormItem>
-              <NFormItem label="模型类型">
-                <NSelect v-model:value="form.gen_model_type" :options="modelTypeOptions" />
-              </NFormItem>
-              <NFormItem label="接口协议">
-                <NSelect v-model:value="form.api_protocol" :options="protocolOptions" />
-              </NFormItem>
-              <NFormItem class="form-span-2" label="Base URL">
-                <NInput v-model:value="form.api_base_url" placeholder="https://api.deepseek.com" />
-              </NFormItem>
-              <NFormItem class="form-span-2" label="模型名">
-                <NInput v-model:value="form.gen_model_name" placeholder="deepseek-chat" />
-              </NFormItem>
-              <NFormItem class="form-span-2" label="API Key">
-                <div class="key-field">
-                  <NInput
-                    v-model:value="form.api_key"
-                    type="password"
-                    show-password-on="click"
-                    :placeholder="keyHint"
-                  />
-                  <NTag
-                    v-if="editingProfile?.has_api_key || current?.has_api_key"
-                    size="small"
-                    :bordered="false"
-                    type="success"
-                    >已配置</NTag
-                  >
-                </div>
-              </NFormItem>
-              <NFormItem label="超时（秒）">
-                <NInputNumber
-                  v-model:value="form.api_timeout"
-                  :min="5"
-                  :max="600"
-                  :step="5"
-                  style="width: 100%"
-                />
-              </NFormItem>
-              <NFormItem label="API 版本">
-                <NInput
-                  v-model:value="form.api_version"
-                  placeholder="2023-06-01（Anthropic 使用）"
-                />
-              </NFormItem>
-            </div>
-          </NForm>
-
-          <div class="form-actions">
-            <NButton :loading="testing" :disabled="loading" @click="testConnection"
-              >测试连接</NButton
-            >
-            <NButton
-              :loading="saving && !savingApply"
-              :disabled="loading"
-              @click="saveSettings(false)"
-              >保存配置</NButton
-            >
-            <NButton
-              type="primary"
-              :loading="saving && savingApply"
-              :disabled="loading"
-              @click="saveSettings(true)"
-              >保存并应用</NButton
-            >
+                <NTag
+                  v-if="editingProfile?.has_api_key || current?.has_api_key"
+                  size="small"
+                  :bordered="false"
+                  type="success"
+                  >已配置</NTag
+                >
+              </div>
+            </NFormItem>
+            <NFormItem label="超时（秒）">
+              <NInputNumber
+                v-model:value="form.api_timeout"
+                :min="5"
+                :max="600"
+                :step="5"
+                style="width: 100%"
+              />
+            </NFormItem>
+            <NFormItem label="API 版本">
+              <NInput
+                v-model:value="form.api_version"
+                placeholder="2023-06-01（Anthropic 使用）"
+              />
+            </NFormItem>
           </div>
-
-          <NAlert
-            v-if="testResult"
-            :type="testResult.ok ? 'success' : 'error'"
-            :bordered="false"
-            class="test-result"
-          >
-            {{ testResult.message }}
-            <span v-if="testResult.ok && testResult.latency_ms"
-              >（{{ testResult.latency_ms }} ms）</span
-            >
-          </NAlert>
-        </NSpin>
-      </NCard>
+        </NForm>
+      </ModelEditorShell>
 
       <div class="side-stack">
-        <NCard size="small" class="profiles-card">
-          <template #header>
-            <div class="card-head card-head--spread">
-              <RectangleStackIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">已保存的配置</span>
-              <span class="profile-count">{{ profiles.length }}</span>
-              <NButton size="small" type="primary" secondary @click="startNewProfile">
-                <template #icon><PlusIcon class="ow-icon ow-icon-xs" aria-hidden="true" /></template>
-                新建配置
-              </NButton>
-            </div>
-          </template>
-
-          <div v-if="profiles.length" class="profile-list">
-            <div
-              v-for="profile in profiles"
-              :key="profile.id"
-              class="profile-item"
-              :class="{
-                'profile-item--active': profile.is_active,
-                'profile-item--editing': editingProfileId === profile.id,
-              }"
-            >
-              <div class="profile-main">
-                <div class="profile-title-row">
-                  <span class="profile-name">{{ profile.name }}</span>
-                  <NTag v-if="profile.is_active" size="tiny" type="success" :bordered="false"
-                    >使用中</NTag
-                  >
-                </div>
-                <div class="profile-meta">
-                  {{ typeLabel(profile.gen_model_type) }} · {{ profile.gen_model_name }}
-                </div>
-                <div class="profile-meta profile-meta--mono">{{ profile.api_base_url }}</div>
-                <div class="profile-meta">
-                  密钥 {{ profile.api_key_masked || "未配置" }} · 超时
-                  {{ profile.api_timeout }} 秒
-                </div>
-              </div>
-              <div class="profile-actions">
-                <NButton size="tiny" @click="selectProfile(profile, true)">编辑</NButton>
-                <NButton
-                  size="tiny"
-                  type="primary"
-                  :loading="applyingId === profile.id"
-                  :disabled="applyingId !== null || deletingId !== null"
-                  @click="applyProfile(profile)"
-                  >应用</NButton
-                >
-                <NPopconfirm @positive-click="removeProfile(profile)">
-                  <template #trigger>
-                    <NButton
-                      size="tiny"
-                      quaternary
-                      type="error"
-                      :loading="deletingId === profile.id"
-                      :disabled="deletingId !== null || applyingId !== null"
-                      >删除</NButton
-                    >
-                  </template>
-                  确定删除「{{ profile.name }}」？仅删除保存的配置，当前运行模型不会因此切换。
-                </NPopconfirm>
-              </div>
-            </div>
-          </div>
-          <div v-else class="profile-empty">
-            暂无已保存配置，点击右上角「新建配置」添加。
-          </div>
-        </NCard>
-
-        <NCard size="small" class="status-card">
-          <template #header>
-            <div class="card-head">
-              <SignalIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">当前运行状态</span>
-              <NTag size="small" :bordered="false" :type="current?.model_loaded ? 'success' : 'warning'">
-                {{ runningLabel }}
-              </NTag>
-              <InfoTip text="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。API Key 不会以明文回传前端；测试连接会实际发起一次短请求，可能产生少量模型调用费用。" />
-            </div>
-          </template>
-
-          <div class="status-list">
-            <div class="status-row">
-              <span class="status-label">模型类型</span>
-              <span class="status-value">{{ current?.gen_model_type || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">模型名</span>
-              <span class="status-value">{{ current?.gen_model_name || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">协议</span>
-              <span class="status-value">{{ current?.api_protocol || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">Base URL</span>
-              <span class="status-value mono">{{ current?.api_base_url || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">API Key</span>
-              <span class="status-value">{{ current?.api_key_masked || "未配置" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">超时</span>
-              <span class="status-value">{{ current?.api_timeout ?? "—" }} 秒</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">当前应用配置</span>
-              <span class="status-value">{{ activeProfile?.name || "未关联配置档案" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">页面配置</span>
-              <span class="status-value">
-                {{ current?.profile_count ? `已保存 ${current.profile_count} 个配置` : "尚未保存" }}
-                <span v-if="current?.settings_updated_at" class="muted"
-                  >（{{ formatTime(current.settings_updated_at) }}）</span
-                >
-              </span>
-            </div>
-          </div>
-        </NCard>
+        <ModelProfilesCard
+          :items="llmProfileItems"
+          :editing-id="editingProfileId"
+          :applying-id="applyingId"
+          :deleting-id="deletingId"
+          @create="startNewProfile"
+          @edit="(id) => handleProfileAction('llm', 'edit', id)"
+          @apply="(id) => handleProfileAction('llm', 'apply', id)"
+          @delete="(id) => handleProfileAction('llm', 'delete', id)"
+        />
+        <ModelStatusCard
+          :badge-text="runningLabel"
+          :badge-type="current?.model_loaded ? 'success' : 'warning'"
+          tip="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。API Key 不会以明文回传前端；测试连接会实际发起一次短请求，可能产生少量模型调用费用。"
+          :rows="llmStatusRows"
+        />
       </div>
     </div>
 
@@ -1108,22 +1095,24 @@ onMounted(() => {
     <!-- Tab 2: 嵌入模型 (Embedding)                                         -->
     <!-- ================================================================== -->
     <div v-else-if="activeTab === 'embedding'" class="llm-grid" :class="{ 'is-editing': embEditorVisible }">
-      <NCard v-if="embEditorVisible" size="small" class="config-card">
-        <template #header>
-          <div class="card-head card-head--spread">
-            <div class="card-head">
-              <CircleStackIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">{{ embEditingProfile ? "编辑嵌入模型 API" : "新建嵌入模型 API" }}</span>
-              <InfoTip text="用于文献入库向量化与语义检索" />
-            </div>
-            <NButton size="small" quaternary @click="closeEmbEditor">
-              <template #icon><XMarkIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
-              收起
-            </NButton>
-          </div>
-        </template>
-
-        <NSpin :show="embLoading">
+      <ModelEditorShell
+        v-if="embEditorVisible"
+        :icon="CircleStackIcon"
+        :title="embEditingProfile ? '编辑嵌入模型 API' : '新建嵌入模型 API'"
+        tip="用于文献入库向量化与语义检索"
+        :loading="embLoading"
+        :presets="embPresets"
+        :show-test="embForm.embedding_provider === 'api'"
+        :testing="embTesting"
+        :saving="embSaving"
+        :saving-apply="embSavingApply"
+        :test-result="embTestResult"
+        @close="closeEmbEditor"
+        @preset="(label) => { const p = embPresets.find((i) => i.label === label); if (p) useEmbPreset(p); }"
+        @test="testEmbConnection"
+        @save="saveEmbeddingSettings"
+      >
+        <template #alerts>
           <NAlert
             v-if="embCurrent?.mismatch"
             type="warning"
@@ -1142,76 +1131,187 @@ onMounted(() => {
           >
             检测到环境变量已设置{{ embCurrent.environment_overrides.join("、") }}；服务重启后环境变量仍优先于页面设置。
           </NAlert>
+        </template>
 
-          <div class="preset-row">
-            <span class="field-label">常用服务</span>
-            <div class="preset-buttons">
-              <NButton
-                v-for="preset in embPresets"
-                :key="preset.label"
-                size="tiny"
-                secondary
-                @click="useEmbPreset(preset)"
-              >
-                {{ preset.label }}
-              </NButton>
-            </div>
+        <NForm label-placement="top" :show-feedback="false" class="llm-form">
+          <div class="form-grid">
+            <NFormItem class="form-span-2" label="配置名称">
+              <NInput
+                v-model:value="embForm.profile_name"
+                placeholder="例如：硅基流动 BGE-M3（留空自动命名）"
+                :maxlength="60"
+              />
+            </NFormItem>
+
+            <NFormItem class="form-span-2" label="后端类型">
+              <NSelect
+                v-model:value="embForm.embedding_provider"
+                :options="embProviderOptions"
+              />
+            </NFormItem>
+
+            <NFormItem
+              v-if="embForm.embedding_provider === 'api'"
+              class="form-span-2"
+              label="Base URL"
+            >
+              <NInput
+                v-model:value="embForm.embedding_api_base_url"
+                placeholder="https://api.siliconflow.cn/v1"
+              />
+            </NFormItem>
+
+            <NFormItem
+              class="form-span-2"
+              :label="embForm.embedding_provider === 'api' ? '模型名' : '本地模型目录'"
+            >
+              <NInput
+                v-model:value="embForm.embedding_model_name"
+                :placeholder="
+                  embForm.embedding_provider === 'api' ? 'BAAI/bge-m3' : 'models/bge-m3'
+                "
+              />
+            </NFormItem>
+
+            <NFormItem
+              v-if="embForm.embedding_provider === 'api'"
+              class="form-span-2"
+              label="API Key"
+            >
+              <div class="key-field">
+                <NInput
+                  v-model:value="embForm.embedding_api_key"
+                  type="password"
+                  show-password-on="click"
+                  :placeholder="embKeyHint"
+                />
+                <NTag
+                  v-if="embEditingProfile?.has_api_key || embCurrent?.has_api_key"
+                  size="small"
+                  :bordered="false"
+                  type="success"
+                  >已配置</NTag
+                >
+              </div>
+            </NFormItem>
+
+            <NFormItem label="超时（秒）">
+              <NInputNumber
+                v-model:value="embForm.embedding_api_timeout"
+                :min="5"
+                :max="300"
+                :step="5"
+                style="width: 100%"
+              />
+            </NFormItem>
+
+            <NFormItem label="编码批大小（Batch Size）">
+              <NInputNumber
+                v-model:value="embForm.embedding_batch_size"
+                :min="1"
+                :max="64"
+                :step="1"
+                style="width: 100%"
+              />
+            </NFormItem>
           </div>
+        </NForm>
+      </ModelEditorShell>
 
-          <NForm label-placement="top" :show-feedback="false" class="llm-form">
-            <div class="form-grid">
-              <NFormItem class="form-span-2" label="配置名称">
+      <div class="side-stack">
+        <ModelProfilesCard
+          :items="embProfileItems"
+          :editing-id="embEditingProfileId"
+          :applying-id="embApplyingId"
+          :deleting-id="embDeletingId"
+          @create="startNewEmbProfile"
+          @edit="(id) => handleProfileAction('embedding', 'edit', id)"
+          @apply="(id) => handleProfileAction('embedding', 'apply', id)"
+          @delete="(id) => handleProfileAction('embedding', 'delete', id)"
+        />
+        <ModelStatusCard
+          :badge-text="embCurrent?.embedding_provider === 'api' ? 'API 模式' : '本地模式'"
+          :badge-type="embCurrent?.mismatch ? 'warning' : 'success'"
+          tip="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。切换不同向量维度的嵌入模型后，建议前往「文献库」重建索引。"
+          :rows="embStatusRows"
+        />
+      </div>
+    </div>
+
+    <!-- ================================================================== -->
+    <!-- Tab 3: 重排模型 (Reranker)                                          -->
+    <!-- ================================================================== -->
+    <div v-else class="llm-grid" :class="{ 'is-editing': rerankEditorVisible }">
+      <ModelEditorShell
+        v-if="rerankEditorVisible"
+        :icon="ArrowsUpDownIcon"
+        :title="rerankEditingProfile ? '编辑重排模型 API' : '新建重排模型 API'"
+        tip="对召回候选做交叉精排与低相关噪声剪枝"
+        :loading="rerankLoading"
+        :presets="rerankPresets"
+        :show-test="rerankForm.rerank_provider === 'api'"
+        :testing="rerankTesting"
+        :saving="rerankSaving"
+        :saving-apply="rerankSavingApply"
+        :test-result="rerankTestResult"
+        @close="closeRerankEditor"
+        @preset="(label) => { const p = rerankPresets.find((i) => i.label === label); if (p) useRerankPreset(p); }"
+        @test="testRerankConn"
+        @save="saveRerankSettings"
+      >
+        <template #alerts>
+          <NAlert
+            v-if="rerankCurrent?.environment_overrides.length"
+            type="info"
+            :bordered="false"
+            class="inline-alert"
+          >
+            检测到环境变量已设置{{ rerankCurrent.environment_overrides.join("、") }}；服务重启后环境变量仍优先于页面设置。
+          </NAlert>
+        </template>
+
+        <NForm label-placement="top" :show-feedback="false" class="llm-form">
+          <div class="form-grid">
+            <NFormItem class="form-span-2" label="配置名称">
+              <NInput
+                v-model:value="rerankForm.profile_name"
+                placeholder="例如：硅基流动 BGE-Reranker（留空自动命名）"
+                :maxlength="60"
+              />
+            </NFormItem>
+
+            <NFormItem class="form-span-2" label="后端类型">
+              <NSelect
+                v-model:value="rerankForm.rerank_provider"
+                :options="rerankProviderOptions"
+              />
+            </NFormItem>
+
+            <template v-if="rerankForm.rerank_provider === 'api'">
+              <NFormItem class="form-span-2" label="Base URL">
                 <NInput
-                  v-model:value="embForm.profile_name"
-                  placeholder="例如：硅基流动 BGE-M3（留空自动命名）"
-                  :maxlength="60"
-                />
-              </NFormItem>
-
-              <NFormItem class="form-span-2" label="后端类型">
-                <NSelect
-                  v-model:value="embForm.embedding_provider"
-                  :options="embProviderOptions"
-                />
-              </NFormItem>
-
-              <NFormItem
-                v-if="embForm.embedding_provider === 'api'"
-                class="form-span-2"
-                label="Base URL"
-              >
-                <NInput
-                  v-model:value="embForm.embedding_api_base_url"
+                  v-model:value="rerankForm.rerank_api_base_url"
                   placeholder="https://api.siliconflow.cn/v1"
                 />
               </NFormItem>
 
-              <NFormItem
-                class="form-span-2"
-                :label="embForm.embedding_provider === 'api' ? '模型名' : '本地模型目录'"
-              >
+              <NFormItem class="form-span-2" label="API 模型名">
                 <NInput
-                  v-model:value="embForm.embedding_model_name"
-                  :placeholder="
-                    embForm.embedding_provider === 'api' ? 'BAAI/bge-m3' : 'models/bge-m3'
-                  "
+                  v-model:value="rerankForm.rerank_api_model"
+                  placeholder="BAAI/bge-reranker-v2-m3"
                 />
               </NFormItem>
 
-              <NFormItem
-                v-if="embForm.embedding_provider === 'api'"
-                class="form-span-2"
-                label="API Key"
-              >
+              <NFormItem class="form-span-2" label="API Key">
                 <div class="key-field">
                   <NInput
-                    v-model:value="embForm.embedding_api_key"
+                    v-model:value="rerankForm.rerank_api_key"
                     type="password"
                     show-password-on="click"
-                    :placeholder="embKeyHint"
+                    :placeholder="rerankKeyHint"
                   />
                   <NTag
-                    v-if="embEditingProfile?.has_api_key || embCurrent?.has_api_key"
+                    v-if="rerankEditingProfile?.has_api_key || rerankCurrent?.has_api_key"
                     size="small"
                     :bordered="false"
                     type="success"
@@ -1222,513 +1322,46 @@ onMounted(() => {
 
               <NFormItem label="超时（秒）">
                 <NInputNumber
-                  v-model:value="embForm.embedding_api_timeout"
+                  v-model:value="rerankForm.rerank_api_timeout"
                   :min="5"
                   :max="300"
                   :step="5"
                   style="width: 100%"
                 />
               </NFormItem>
+            </template>
 
-              <NFormItem label="编码批大小（Batch Size）">
-                <NInputNumber
-                  v-model:value="embForm.embedding_batch_size"
-                  :min="1"
-                  :max="64"
-                  :step="1"
-                  style="width: 100%"
-                />
-              </NFormItem>
-            </div>
-          </NForm>
-
-          <div class="form-actions">
-            <NButton
-              v-if="embForm.embedding_provider === 'api'"
-              :loading="embTesting"
-              :disabled="embLoading"
-              @click="testEmbConnection"
+            <NFormItem
+              v-else-if="rerankForm.rerank_provider === 'local'"
+              class="form-span-2"
+              label="本地重排模型目录"
             >
-              测试连接
-            </NButton>
-            <NButton
-              :loading="embSaving && !embSavingApply"
-              :disabled="embLoading"
-              @click="saveEmbeddingSettings(false)"
-            >
-              保存配置
-            </NButton>
-            <NButton
-              type="primary"
-              :loading="embSaving && embSavingApply"
-              :disabled="embLoading"
-              @click="saveEmbeddingSettings(true)"
-            >
-              保存并应用
-            </NButton>
+              <NInput
+                v-model:value="rerankForm.rerank_model_name"
+                placeholder="models/bge-reranker-base"
+              />
+            </NFormItem>
           </div>
-
-          <NAlert
-            v-if="embTestResult"
-            :type="embTestResult.ok ? 'success' : 'error'"
-            :bordered="false"
-            class="test-result"
-          >
-            {{ embTestResult.message }}
-            <span v-if="embTestResult.ok && embTestResult.latency_ms"
-              >（{{ embTestResult.latency_ms }} ms）</span
-            >
-          </NAlert>
-        </NSpin>
-      </NCard>
+        </NForm>
+      </ModelEditorShell>
 
       <div class="side-stack">
-        <NCard size="small" class="profiles-card">
-          <template #header>
-            <div class="card-head card-head--spread">
-              <RectangleStackIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">已保存的配置</span>
-              <span class="profile-count">{{ embProfiles.length }}</span>
-              <NButton size="small" type="primary" secondary @click="startNewEmbProfile">
-                <template #icon><PlusIcon class="ow-icon ow-icon-xs" aria-hidden="true" /></template>
-                新建配置
-              </NButton>
-            </div>
-          </template>
-
-          <div v-if="embProfiles.length" class="profile-list">
-            <div
-              v-for="profile in embProfiles"
-              :key="profile.id"
-              class="profile-item"
-              :class="{
-                'profile-item--active': profile.is_active,
-                'profile-item--editing': embEditingProfileId === profile.id,
-              }"
-            >
-              <div class="profile-main">
-                <div class="profile-title-row">
-                  <span class="profile-name">{{ profile.name }}</span>
-                  <NTag v-if="profile.is_active" size="tiny" type="success" :bordered="false"
-                    >使用中</NTag
-                  >
-                </div>
-                <div class="profile-meta">
-                  {{ profile.embedding_provider === "api" ? "API" : "本地" }} ·
-                  {{ profile.embedding_model_name }}
-                </div>
-                <div v-if="profile.embedding_provider === 'api'" class="profile-meta profile-meta--mono">
-                  {{ profile.embedding_api_base_url }}
-                </div>
-                <div class="profile-meta">
-                  {{ profile.has_api_key ? `密钥 ${profile.api_key_masked} · ` : "" }}超时
-                  {{ profile.embedding_api_timeout }} 秒 · Batch {{ profile.embedding_batch_size }}
-                </div>
-              </div>
-
-              <div class="profile-actions">
-                <NButton size="tiny" quaternary @click="editEmbProfile(profile)">编辑</NButton>
-                <NButton
-                  size="tiny"
-                  type="primary"
-                  :secondary="!profile.is_active"
-                  :loading="embApplyingId === profile.id"
-                  @click="applyEmbProfile(profile)"
-                  >应用</NButton
-                >
-                <NPopconfirm
-                  positive-text="删除"
-                  negative-text="取消"
-                  @positive-click="removeEmbProfile(profile)"
-                >
-                  <template #trigger>
-                    <NButton size="tiny" quaternary type="error" :loading="embDeletingId === profile.id"
-                      >删除</NButton
-                    >
-                  </template>
-                  删除配置「{{ profile.name }}」？不会立即中断当前正在运行的嵌入模型。
-                </NPopconfirm>
-              </div>
-            </div>
-          </div>
-          <div v-else class="profile-empty">
-            暂无已保存配置，点击右上角「新建配置」添加。
-          </div>
-        </NCard>
-
-        <NCard size="small" class="status-card">
-          <template #header>
-            <div class="card-head">
-              <SignalIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">当前运行状态</span>
-              <NTag
-                size="small"
-                :bordered="false"
-                :type="embCurrent?.mismatch ? 'warning' : 'success'"
-              >
-                {{ embCurrent?.embedding_provider === "api" ? "API 模式" : "本地模式" }}
-              </NTag>
-              <InfoTip text="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。切换不同向量维度的嵌入模型后，建议前往「文献库」重建索引。" />
-            </div>
-          </template>
-
-          <div class="status-list">
-            <div class="status-row">
-              <span class="status-label">后端类型</span>
-              <span class="status-value">{{ embCurrent?.embedding_provider || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">当前模型</span>
-              <span class="status-value mono">{{ embCurrent?.embedding_model_name || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">Base URL</span>
-              <span class="status-value mono">{{ embCurrent?.embedding_api_base_url || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">API Key</span>
-              <span class="status-value">{{ embCurrent?.api_key_masked || "未配置" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">超时 / 批大小</span>
-              <span class="status-value">
-                {{ embCurrent?.embedding_api_timeout ?? "—" }} 秒 · Batch
-                {{ embCurrent?.embedding_batch_size ?? "—" }}
-              </span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">磁盘索引指纹</span>
-              <span class="status-value">
-                <template v-if="embCurrent?.index_fingerprint?.model">
-                  {{ embCurrent.index_fingerprint.model }}
-                  <span v-if="embCurrent.index_fingerprint.dimension" class="muted">
-                    （{{ embCurrent.index_fingerprint.dimension }} 维）
-                  </span>
-                </template>
-                <template v-else>尚未记录</template>
-              </span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">当前应用配置</span>
-              <span class="status-value">{{ embActiveProfile?.name || "未关联配置档案" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">页面配置</span>
-              <span class="status-value">
-                {{ embCurrent?.profile_count ? `已保存 ${embCurrent.profile_count} 个配置` : "尚未保存" }}
-                <span v-if="embCurrent?.settings_updated_at" class="muted">
-                  （{{ formatTime(embCurrent.settings_updated_at) }}）
-                </span>
-              </span>
-            </div>
-          </div>
-        </NCard>
-      </div>
-    </div>
-
-    <!-- ================================================================== -->
-    <!-- Tab 3: 重排模型 (Reranker)                                          -->
-    <!-- ================================================================== -->
-    <div v-else class="llm-grid" :class="{ 'is-editing': rerankEditorVisible }">
-      <NCard v-if="rerankEditorVisible" size="small" class="config-card">
-        <template #header>
-          <div class="card-head card-head--spread">
-            <div class="card-head">
-              <ArrowsUpDownIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">{{ rerankEditingProfile ? "编辑重排模型 API" : "新建重排模型 API" }}</span>
-              <InfoTip text="对召回候选做交叉精排与低相关噪声剪枝" />
-            </div>
-            <NButton size="small" quaternary @click="closeRerankEditor">
-              <template #icon><XMarkIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
-              收起
-            </NButton>
-          </div>
-        </template>
-
-        <NSpin :show="rerankLoading">
-          <NAlert
-            v-if="rerankCurrent?.environment_overrides.length"
-            type="info"
-            :bordered="false"
-            class="inline-alert"
-          >
-            检测到环境变量已设置{{ rerankCurrent.environment_overrides.join("、") }}；服务重启后环境变量仍优先于页面设置。
-          </NAlert>
-
-          <div class="preset-row">
-            <span class="field-label">常用服务</span>
-            <div class="preset-buttons">
-              <NButton
-                v-for="preset in rerankPresets"
-                :key="preset.label"
-                size="tiny"
-                secondary
-                @click="useRerankPreset(preset)"
-              >
-                {{ preset.label }}
-              </NButton>
-            </div>
-          </div>
-
-          <NForm label-placement="top" :show-feedback="false" class="llm-form">
-            <div class="form-grid">
-              <NFormItem class="form-span-2" label="配置名称">
-                <NInput
-                  v-model:value="rerankForm.profile_name"
-                  placeholder="例如：硅基流动 BGE-Reranker（留空自动命名）"
-                  :maxlength="60"
-                />
-              </NFormItem>
-
-              <NFormItem class="form-span-2" label="后端类型">
-                <NSelect
-                  v-model:value="rerankForm.rerank_provider"
-                  :options="rerankProviderOptions"
-                />
-              </NFormItem>
-
-              <template v-if="rerankForm.rerank_provider === 'api'">
-                <NFormItem class="form-span-2" label="Base URL">
-                  <NInput
-                    v-model:value="rerankForm.rerank_api_base_url"
-                    placeholder="https://api.siliconflow.cn/v1"
-                  />
-                </NFormItem>
-
-                <NFormItem class="form-span-2" label="API 模型名">
-                  <NInput
-                    v-model:value="rerankForm.rerank_api_model"
-                    placeholder="BAAI/bge-reranker-v2-m3"
-                  />
-                </NFormItem>
-
-                <NFormItem class="form-span-2" label="API Key">
-                  <div class="key-field">
-                    <NInput
-                      v-model:value="rerankForm.rerank_api_key"
-                      type="password"
-                      show-password-on="click"
-                      :placeholder="rerankKeyHint"
-                    />
-                    <NTag
-                      v-if="rerankEditingProfile?.has_api_key || rerankCurrent?.has_api_key"
-                      size="small"
-                      :bordered="false"
-                      type="success"
-                      >已配置</NTag
-                    >
-                  </div>
-                </NFormItem>
-
-                <NFormItem label="超时（秒）">
-                  <NInputNumber
-                    v-model:value="rerankForm.rerank_api_timeout"
-                    :min="5"
-                    :max="300"
-                    :step="5"
-                    style="width: 100%"
-                  />
-                </NFormItem>
-              </template>
-
-              <NFormItem
-                v-else-if="rerankForm.rerank_provider === 'local'"
-                class="form-span-2"
-                label="本地重排模型目录"
-              >
-                <NInput
-                  v-model:value="rerankForm.rerank_model_name"
-                  placeholder="models/bge-reranker-base"
-                />
-              </NFormItem>
-            </div>
-          </NForm>
-
-          <div class="form-actions">
-            <NButton
-              v-if="rerankForm.rerank_provider === 'api'"
-              :loading="rerankTesting"
-              :disabled="rerankLoading"
-              @click="testRerankConn"
-            >
-              测试连接
-            </NButton>
-            <NButton
-              :loading="rerankSaving && !rerankSavingApply"
-              :disabled="rerankLoading"
-              @click="saveRerankSettings(false)"
-            >
-              保存配置
-            </NButton>
-            <NButton
-              type="primary"
-              :loading="rerankSaving && rerankSavingApply"
-              :disabled="rerankLoading"
-              @click="saveRerankSettings(true)"
-            >
-              保存并应用
-            </NButton>
-          </div>
-
-          <NAlert
-            v-if="rerankTestResult"
-            :type="rerankTestResult.ok ? 'success' : 'error'"
-            :bordered="false"
-            class="test-result"
-          >
-            {{ rerankTestResult.message }}
-            <span v-if="rerankTestResult.ok && rerankTestResult.latency_ms"
-              >（{{ rerankTestResult.latency_ms }} ms）</span
-            >
-          </NAlert>
-        </NSpin>
-      </NCard>
-
-      <div class="side-stack">
-        <NCard size="small" class="profiles-card">
-          <template #header>
-            <div class="card-head card-head--spread">
-              <RectangleStackIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">已保存的配置</span>
-              <span class="profile-count">{{ rerankProfiles.length }}</span>
-              <NButton size="small" type="primary" secondary @click="startNewRerankProfile">
-                <template #icon><PlusIcon class="ow-icon ow-icon-xs" aria-hidden="true" /></template>
-                新建配置
-              </NButton>
-            </div>
-          </template>
-
-          <div v-if="rerankProfiles.length" class="profile-list">
-            <div
-              v-for="profile in rerankProfiles"
-              :key="profile.id"
-              class="profile-item"
-              :class="{
-                'profile-item--active': profile.is_active,
-                'profile-item--editing': rerankEditingProfileId === profile.id,
-              }"
-            >
-              <div class="profile-main">
-                <div class="profile-title-row">
-                  <span class="profile-name">{{ profile.name }}</span>
-                  <NTag v-if="profile.is_active" size="tiny" type="success" :bordered="false"
-                    >使用中</NTag
-                  >
-                </div>
-                <div class="profile-meta">
-                  {{
-                    profile.rerank_provider === "api"
-                      ? `API · ${profile.rerank_api_model}`
-                      : profile.rerank_provider === "none"
-                        ? "禁用重排"
-                        : `本地 · ${profile.rerank_model_name}`
-                  }}
-                </div>
-                <div v-if="profile.rerank_provider === 'api'" class="profile-meta profile-meta--mono">
-                  {{ profile.rerank_api_base_url }}
-                </div>
-                <div class="profile-meta">
-                  {{ profile.has_api_key ? `密钥 ${profile.api_key_masked} · ` : "" }}超时
-                  {{ profile.rerank_api_timeout }} 秒
-                </div>
-              </div>
-
-              <div class="profile-actions">
-                <NButton size="tiny" quaternary @click="editRerankProfile(profile)">编辑</NButton>
-                <NButton
-                  size="tiny"
-                  type="primary"
-                  :secondary="!profile.is_active"
-                  :loading="rerankApplyingId === profile.id"
-                  @click="applyRerankProfileAction(profile)"
-                  >应用</NButton
-                >
-                <NPopconfirm
-                  positive-text="删除"
-                  negative-text="取消"
-                  @positive-click="removeRerankProfile(profile)"
-                >
-                  <template #trigger>
-                    <NButton size="tiny" quaternary type="error" :loading="rerankDeletingId === profile.id"
-                      >删除</NButton
-                    >
-                  </template>
-                  删除配置「{{ profile.name }}」？不会立即中断当前正在运行的重排模型。
-                </NPopconfirm>
-              </div>
-            </div>
-          </div>
-          <div v-else class="profile-empty">
-            暂无已保存配置，点击右上角「新建配置」添加。
-          </div>
-        </NCard>
-
-        <NCard size="small" class="status-card">
-          <template #header>
-            <div class="card-head">
-              <SignalIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-              <span class="card-title">当前运行状态</span>
-              <NTag
-                size="small"
-                :bordered="false"
-                :type="rerankCurrent?.rerank_provider === 'none' ? 'default' : 'success'"
-              >
-                {{
-                  rerankCurrent?.rerank_provider === "api"
-                    ? "API 模式"
-                    : rerankCurrent?.rerank_provider === "none"
-                      ? "已禁用"
-                      : "本地模式"
-                }}
-              </NTag>
-              <InfoTip text="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。重排模型无需重建文献索引，应用后下一轮提问立即生效。" />
-            </div>
-          </template>
-
-          <div class="status-list">
-            <div class="status-row">
-              <span class="status-label">后端类型</span>
-              <span class="status-value">{{ rerankCurrent?.rerank_provider || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">当前模型</span>
-              <span class="status-value mono">
-                {{
-                  rerankCurrent?.rerank_provider === "api"
-                    ? rerankCurrent?.rerank_api_model
-                    : rerankCurrent?.rerank_provider === "none"
-                      ? "已关闭"
-                      : rerankCurrent?.rerank_model_name || "—"
-                }}
-              </span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">Base URL</span>
-              <span class="status-value mono">{{ rerankCurrent?.rerank_api_base_url || "—" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">API Key</span>
-              <span class="status-value">{{ rerankCurrent?.api_key_masked || "未配置" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">超时</span>
-              <span class="status-value">{{ rerankCurrent?.rerank_api_timeout ?? "—" }} 秒</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">当前应用配置</span>
-              <span class="status-value">{{ rerankActiveProfile?.name || "未关联配置档案" }}</span>
-            </div>
-            <div class="status-row">
-              <span class="status-label">页面配置</span>
-              <span class="status-value">
-                {{ rerankCurrent?.profile_count ? `已保存 ${rerankCurrent.profile_count} 个配置` : "尚未保存" }}
-                <span v-if="rerankCurrent?.settings_updated_at" class="muted">
-                  （{{ formatTime(rerankCurrent.settings_updated_at) }}）
-                </span>
-              </span>
-            </div>
-          </div>
-        </NCard>
+        <ModelProfilesCard
+          :items="rerankProfileItems"
+          :editing-id="rerankEditingProfileId"
+          :applying-id="rerankApplyingId"
+          :deleting-id="rerankDeletingId"
+          @create="startNewRerankProfile"
+          @edit="(id) => handleProfileAction('rerank', 'edit', id)"
+          @apply="(id) => handleProfileAction('rerank', 'apply', id)"
+          @delete="(id) => handleProfileAction('rerank', 'delete', id)"
+        />
+        <ModelStatusCard
+          :badge-text="rerankCurrent?.rerank_provider === 'api' ? 'API 模式' : rerankCurrent?.rerank_provider === 'none' ? '已禁用' : '本地模式'"
+          :badge-type="rerankCurrent?.rerank_provider === 'none' ? 'default' : 'success'"
+          tip="保存配置不会自动切换模型，只有点击配置条目里的「应用」才会热替换。重排模型无需重建文献索引，应用后下一轮提问立即生效。"
+          :rows="rerankStatusRows"
+        />
       </div>
     </div>
   </div>
@@ -1904,161 +1537,6 @@ onMounted(() => {
   margin-top: 14px;
 }
 
-.profile-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.profile-item {
-  padding: 16px 18px;
-  border: 1px solid var(--chatsr-line-soft);
-  border-radius: 16px;
-  background: var(--chatsr-surface-subtle);
-  transition: border-color 0.16s ease, background 0.16s ease;
-}
-
-.profile-item--active {
-  border-color: #a8c7fa;
-  background: var(--chatsr-accent-wash);
-}
-
-.profile-item--editing {
-  box-shadow: inset 0 0 0 1.5px var(--chatsr-accent);
-}
-
-.profile-main {
-  min-width: 0;
-}
-
-.profile-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 6px;
-}
-
-.profile-name {
-  word-break: break-all;
-  font-family: var(--chatsr-font-display);
-  font-size: 15.5px;
-  font-weight: 600;
-  color: var(--chatsr-text);
-}
-
-.profile-meta {
-  word-break: break-all;
-  font-size: 13.5px;
-  line-height: 1.65;
-  color: var(--chatsr-muted);
-}
-
-.profile-meta--mono {
-  font-family: var(--chatsr-font-mono);
-  font-size: 13px;
-  color: var(--chatsr-text-secondary);
-}
-
-.profile-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--chatsr-line-soft);
-}
-
-.profile-empty {
-  text-align: center;
-  padding: 32px 12px;
-  font-size: 14px;
-  line-height: 1.8;
-  color: var(--chatsr-faint);
-}
-
-.status-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-}
-
-.status-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--chatsr-line-soft);
-  font-size: 14px;
-}
-
-.status-label {
-  flex: 0 0 auto;
-  font-family: var(--chatsr-font-body);
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--chatsr-muted);
-}
-
-.status-value {
-  min-width: 0;
-  text-align: right;
-  word-break: break-all;
-  font-size: 14px;
-  color: var(--chatsr-text-secondary);
-}
-
-.status-value.mono {
-  font-family: var(--chatsr-font-mono);
-  font-size: 13px;
-  color: var(--chatsr-text);
-}
-
-.muted {
-  color: var(--chatsr-faint);
-}
-
-.status-note {
-  margin-top: 18px;
-  padding-top: 14px;
-  border-top: 1px solid var(--chatsr-line-soft);
-  font-size: 13px;
-  line-height: 1.75;
-  color: var(--chatsr-faint);
-}
-
-.profile-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  height: 22px;
-  margin-right: auto;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--chatsr-surface-muted);
-  font-family: var(--chatsr-font-mono);
-  font-size: 12px;
-  color: var(--chatsr-text-secondary);
-}
-
-.profile-item:hover {
-  border-color: var(--chatsr-line-strong);
-}
-
-.status-row:last-child {
-  border-bottom: 0;
-  padding-bottom: 0;
-}
-
-.page-heading {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
 .page-actions {
   display: flex;
   flex: none;
@@ -2091,10 +1569,6 @@ onMounted(() => {
 
 .runtime-dot.ok {
   background: var(--chatsr-success);
-}
-
-.head-btn :deep(.n-button__content) {
-  gap: 6px;
 }
 
 .llm-form :deep(.n-form-item) {
@@ -2167,8 +1641,7 @@ onMounted(() => {
     gap: 8px;
   }
 
-  .form-actions,
-  .profile-actions {
+  .form-actions {
     justify-content: flex-start;
   }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useMessage } from "naive-ui";
 import { computed, ref } from "vue";
 import {
   ArrowDownTrayIcon,
@@ -18,6 +19,7 @@ import type {
   ComparisonResult,
   ComparisonRow,
 } from "../api/agents";
+import { exportDocumentFile } from "../api/export";
 import type { ChatSource } from "../types";
 
 const props = defineProps<{
@@ -103,7 +105,10 @@ function askAboutActiveCell() {
   );
 }
 
-function downloadMarkdownReport() {
+const messageApi = useMessage();
+const exportingWord = ref(false);
+
+function buildMarkdownReport(): string {
   const result = props.comparison;
   const headerCols = ["维度", ...result.documents.map((doc) => doc.title.replace(/\|/g, "\\|"))];
   const sepCols = headerCols.map(() => "---");
@@ -118,20 +123,30 @@ function downloadMarkdownReport() {
       return `| ${row.label} | ${cells.join(" | ")} |`;
     }),
   ];
-  const content = [
+  return [
     result.synthesis_markdown || "# 多文献对比报告",
     "",
     "## 六维证据矩阵",
     ...matrixLines,
     "",
   ].join("\n");
-  const blob = new Blob([content], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `chatsr-comparison-${new Date().toISOString().slice(0, 10)}.md`;
-  anchor.click();
-  URL.revokeObjectURL(url);
+}
+
+async function exportReport(format: "md" | "docx") {
+  if (format === "docx" && exportingWord.value) return;
+  if (format === "docx") exportingWord.value = true;
+  try {
+    const filename = `chatsr-comparison-${new Date().toISOString().slice(0, 10)}`;
+    await exportDocumentFile(buildMarkdownReport(), format, {
+      title: "多文献六维对比报告",
+      filename,
+    });
+    messageApi.success(format === "md" ? "已导出 Markdown 报告" : "已导出 Word 报告");
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "导出失败");
+  } finally {
+    if (format === "docx") exportingWord.value = false;
+  }
 }
 </script>
 
@@ -155,10 +170,20 @@ function downloadMarkdownReport() {
           type="button"
           class="cmp-btn"
           title="导出对比报告为 Markdown"
-          @click="downloadMarkdownReport"
+          @click="exportReport('md')"
         >
           <ArrowDownTrayIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
           导出 MD
+        </button>
+        <button
+          type="button"
+          class="cmp-btn"
+          :disabled="exportingWord"
+          title="导出对比报告为 Word (.docx)"
+          @click="exportReport('docx')"
+        >
+          <DocumentTextIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+          {{ exportingWord ? "导出中…" : "导出 Word" }}
         </button>
         <button
           type="button"

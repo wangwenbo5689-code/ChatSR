@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { NButton, NInput, NModal, useDialog, useMessage } from "naive-ui";
-import { onMounted, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 
 import SessionRail from "./SessionRail.vue";
+import { exportSessionFile } from "../api/export";
 import { refreshSessions } from "../bootstrap";
 import {
   batchDeleteSessions,
@@ -13,7 +14,14 @@ import {
   renameSession,
 } from "../api/sessions";
 import { clearAllComposerDrafts, dropComposerDraft } from "../lib/drafts";
-import { applySessionMemory, navigate, resetScopeToDefault, ui } from "../state";
+import {
+  applySessionMemory,
+  isCurrentSessionEmpty,
+  isNewChatDisabled,
+  navigate,
+  resetScopeToDefault,
+  ui,
+} from "../state";
 import type { SessionItem } from "../types";
 
 defineProps<{
@@ -28,6 +36,7 @@ const renameValue = ref("");
 const renameTarget = ref<SessionItem | null>(null);
 const sessionManaging = ref(false);
 const selectedSessionIds = ref<string[]>([]);
+const newChatDisabled = computed(() => isNewChatDisabled());
 
 async function ensureSession(): Promise<string> {
   if (ui.currentSessionId) return ui.currentSessionId;
@@ -57,6 +66,15 @@ async function openSession(id: string) {
 
 async function newSession(navigateToChat = true) {
   if (ui.streaming) return;
+  if (isCurrentSessionEmpty()) {
+    ui.mobileSidebarOpen = false;
+    sessionManaging.value = false;
+    selectedSessionIds.value = [];
+    if (navigateToChat && ui.page !== "chat") {
+      navigate("chat");
+    }
+    return;
+  }
   ui.mobileSidebarOpen = false;
   sessionManaging.value = false;
   selectedSessionIds.value = [];
@@ -212,6 +230,15 @@ function confirmClearAll() {
   });
 }
 
+async function exportSession(session: SessionItem, format: "md" | "docx") {
+  try {
+    await exportSessionFile(session.id, format, session.title);
+    messageApi.success(format === "md" ? "已导出会话 Markdown" : "已导出会话 Word");
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "导出会话失败");
+  }
+}
+
 watch(
   () => ui.newChatSignal,
   () => {
@@ -257,6 +284,7 @@ onMounted(async () => {
     :managing="sessionManaging"
     :selected-session-ids="selectedSessionIds"
     :compact="compact"
+    :new-chat-disabled="newChatDisabled"
     @select="openSession"
     @create="newSession(true)"
     @rename="openRename"
@@ -267,6 +295,7 @@ onMounted(async () => {
     @toggle-manage="toggleSessionManage"
     @toggle-select="toggleSessionSelect"
     @batch-remove="confirmBatchRemove"
+    @export-session="exportSession"
   />
 
   <NModal v-model:show="renameVisible" preset="card" style="width: 420px" title="重命名会话">

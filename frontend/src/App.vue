@@ -1,21 +1,27 @@
 <script setup lang="ts">
 import { NConfigProvider, NDialogProvider, NMessageProvider, zhCN, dateZhCN } from "naive-ui";
-import { defineAsyncComponent, onBeforeUnmount, onMounted, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type { Component } from "vue";
 import {
   AdjustmentsHorizontalIcon,
+  ArrowRightOnRectangleIcon,
   Bars3Icon,
   BookOpenIcon,
   CpuChipIcon,
   FolderOpenIcon,
   PlusIcon,
+  UsersIcon,
   XMarkIcon,
 } from "@heroicons/vue/24/outline";
 
+import AuthGate from "./components/AuthGate.vue";
 import ChatPage from "./pages/ChatPage.vue";
+import BrandLogo from "./components/BrandLogo.vue";
+import MemberManageModal from "./components/MemberManageModal.vue";
 import SidebarSessions from "./components/SidebarSessions.vue";
+import { fetchAuthStatus, logoutSession } from "./api/auth";
 import { loadGenerationLimits, refreshStatus } from "./bootstrap";
-import { ui, navigate } from "./state";
+import { ui, navigate, isAdmin, isCurrentSessionEmpty, isNewChatDisabled } from "./state";
 import { themeOverrides } from "./theme";
 import type { PageKey } from "./state";
 
@@ -25,12 +31,19 @@ const PersonalKbPage = defineAsyncComponent(() => import("./pages/PersonalKbPage
 const LlmSettingsPage = defineAsyncComponent(() => import("./pages/LlmSettingsPage.vue"));
 const SettingsPage = defineAsyncComponent(() => import("./pages/SettingsPage.vue"));
 
-const navItems: { key: PageKey; label: string; icon: Component }[] = [
+const allNavItems: { key: PageKey; label: string; icon: Component }[] = [
   { key: "kb", label: "文献库", icon: BookOpenIcon },
   { key: "personal_kb", label: "个人知识库", icon: FolderOpenIcon },
   { key: "settings", label: "检索配置", icon: AdjustmentsHorizontalIcon },
   { key: "llm", label: "模型 API 设置", icon: CpuChipIcon },
 ];
+const navItems = computed(() =>
+  allNavItems.filter((item) => item.key !== "llm" || isAdmin()),
+);
+const memberModalOpen = ref(false);
+const showWorkspace = computed(
+  () => ui.auth.checked && (!ui.auth.enabled || Boolean(ui.auth.user)),
+);
 
 let timer: number | undefined;
 let fastTimer: number | undefined;
@@ -57,11 +70,15 @@ function closeMobileSidebar() {
   ui.mobileSidebarOpen = false;
 }
 
+const newChatDisabled = computed(() => isNewChatDisabled());
+
 function requestNewChat() {
+  if (ui.streaming) return;
   ui.mobileSidebarOpen = false;
   if (ui.page !== "chat") {
     navigate("chat");
   }
+  if (isCurrentSessionEmpty()) return;
   ui.newChatSignal += 1;
 }
 
@@ -71,17 +88,66 @@ function handleResize() {
   }
 }
 
-onMounted(() => {
+function initWorkspaceData() {
   refreshStatus().then(syncBootstrapPolling);
   loadGenerationLimits();
-  timer = window.setInterval(refreshStatus, 60000);
+  if (ui.page === "llm" && !isAdmin()) {
+    navigate("chat");
+  }
+}
+
+function handleUnauthorized() {
+  if (!ui.auth.enabled) return;
+  ui.auth.user = null;
+  ui.sessions = [];
+  ui.messages = [];
+  ui.currentSessionId = "";
+}
+
+async function handleLogout() {
+  try {
+    await logoutSession();
+  } catch {
+    /* 忽略退出请求异常，强制清空前端会话态 */
+  }
+  ui.auth.user = null;
+  ui.auth.inviteCode = "";
+  ui.sessions = [];
+  ui.messages = [];
+  ui.currentSessionId = "";
+  memberModalOpen.value = false;
+  navigate("chat");
+}
+
+onMounted(async () => {
   window.addEventListener("resize", handleResize);
+  window.addEventListener("chatsr:unauthorized", handleUnauthorized);
+  try {
+    const authStatus = await fetchAuthStatus();
+    ui.auth.enabled = authStatus.auth_enabled;
+    ui.auth.needsSetup = authStatus.needs_setup;
+    ui.auth.user = authStatus.user;
+    ui.auth.inviteCode = authStatus.invite_code ?? "";
+  } catch {
+    ui.auth.enabled = false;
+  } finally {
+    ui.auth.checked = true;
+  }
+  if (!ui.auth.enabled || ui.auth.user) {
+    initWorkspaceData();
+  }
+  timer = window.setInterval(() => {
+    if (!ui.auth.enabled || ui.auth.user) {
+      void refreshStatus();
+    }
+  }, 60000);
 });
 
 onBeforeUnmount(() => {
   if (timer) window.clearInterval(timer);
   if (fastTimer) window.clearInterval(fastTimer);
   window.removeEventListener("resize", handleResize);
+  window.removeEventListener("chatsr:unauthorized", handleUnauthorized);
 });
 
 watch(
@@ -103,7 +169,12 @@ watch(
   <NConfigProvider :theme-overrides="themeOverrides" :locale="zhCN" :date-locale="dateZhCN">
     <NDialogProvider>
       <NMessageProvider>
+        <AuthGate
+          v-if="ui.auth.checked && ui.auth.enabled && !ui.auth.user"
+          @authenticated="initWorkspaceData"
+        />
         <div
+          v-else-if="showWorkspace"
           class="gemini-shell"
           :class="{
             'is-collapsed': ui.sidebarCollapsed,
@@ -135,24 +206,7 @@ watch(
                 class="sidebar-brand"
                 @click="navigate('chat')"
               >
-                <svg
-                  class="gemini-spark"
-                  viewBox="0 0 28 28"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <linearGradient id="chatsr-gem-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-                      <stop offset="0%" stop-color="#4285F4" />
-                      <stop offset="50%" stop-color="#9B72CB" />
-                      <stop offset="100%" stop-color="#D96570" />
-                    </linearGradient>
-                  </defs>
-                  <path
-                    d="M14 2C14.8 9.2 18.8 13.2 26 14C18.8 14.8 14.8 18.8 14 26C13.2 18.8 9.2 14.8 2 14C9.2 13.2 13.2 9.2 14 2Z"
-                    fill="url(#chatsr-gem-grad)"
-                  />
-                </svg>
+                <BrandLogo class="gemini-spark" :size="28" />
                 <span class="sidebar-brand-name">ChatSR</span>
               </button>
 
@@ -164,8 +218,8 @@ watch(
                   type="button"
                   class="sidebar-icon-btn sidebar-new-chat-btn"
                   aria-label="发起新对话"
-                  title="发起新对话"
-                  :disabled="ui.streaming"
+                  :title="newChatDisabled && !ui.streaming ? '当前已是空白新对话' : '发起新对话'"
+                  :disabled="newChatDisabled"
                   @click="requestNewChat"
                 >
                   <PlusIcon class="ow-icon ow-icon-md" aria-hidden="true" />
@@ -206,7 +260,44 @@ watch(
                   </span>
                 </button>
               </nav>
+              <div
+                v-if="ui.auth.enabled && ui.auth.user"
+                class="sidebar-user-bar"
+                :class="{ 'is-compact': ui.sidebarCollapsed && !ui.mobileSidebarOpen }"
+              >
+                <div
+                  v-if="!ui.sidebarCollapsed || ui.mobileSidebarOpen"
+                  class="sidebar-user-meta"
+                >
+                  <span class="sidebar-user-name">{{ ui.auth.user.display_name }}</span>
+                  <span class="sidebar-user-role">
+                    {{ ui.auth.user.role === "admin" ? "管理员" : "学生" }}
+                  </span>
+                </div>
+                <div class="sidebar-user-actions">
+                  <button
+                    v-if="isAdmin()"
+                    type="button"
+                    class="sidebar-user-btn"
+                    title="课题组成员与邀请码管理"
+                    aria-label="成员管理"
+                    @click="memberModalOpen = true"
+                  >
+                    <UsersIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    class="sidebar-user-btn"
+                    title="退出登录"
+                    aria-label="退出登录"
+                    @click="handleLogout"
+                  >
+                    <ArrowRightOnRectangleIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
             </div>
+            <MemberManageModal v-model:show="memberModalOpen" />
           </aside>
 
           <main class="gemini-main" :class="{ 'is-chat': ui.page === 'chat' }">

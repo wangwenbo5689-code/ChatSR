@@ -1,35 +1,83 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { useMessage } from "naive-ui";
+import { computed, ref, watch } from "vue";
 import {
+  ArrowDownTrayIcon,
   ArrowPathIcon,
   ArrowTopRightOnSquareIcon,
   ArrowsPointingOutIcon,
   BookOpenIcon,
   CheckIcon,
   ChevronDownIcon,
-  ChevronLeftIcon,
-  ChevronRightIcon,
   ChevronUpIcon,
   ClipboardDocumentIcon,
   DocumentTextIcon,
-  MinusIcon,
+  FolderPlusIcon,
   PhotoIcon,
-  PlusIcon,
   SparklesIcon,
   TrashIcon,
-  XMarkIcon,
 } from "@heroicons/vue/24/outline";
 
+import BrandLogo from "./BrandLogo.vue";
 import ComparisonMatrixCard from "./ComparisonMatrixCard.vue";
+import FigureLightbox from "./chat/FigureLightbox.vue";
+import TrajectoryPanel from "./chat/TrajectoryPanel.vue";
+import { exportDocumentFile } from "../api/export";
+import { createPersonalNote } from "../api/personalKb";
 import { copyToClipboard } from "../lib/clipboard";
 import { md, renderMarkdownCached } from "../lib/markdown";
 import { ui } from "../state";
 import type { ChatMessage, ChatSource } from "../types";
 
-const props = defineProps<{ message: ChatMessage; canDelete?: boolean }>();
+const props = defineProps<{ message: ChatMessage; canDelete?: boolean; canRegenerate?: boolean }>();
+const messageApi = useMessage();
+const exportingFmt = ref<"" | "md" | "docx">("");
+const savingNote = ref(false);
+
+async function saveToPersonalKb() {
+  if (!props.message.content || savingNote.value) return;
+  savingNote.value = true;
+  try {
+    const firstLine = (parts.value.body || "")
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^#+\s*/, "").trim())
+      .find(Boolean);
+    const title = (firstLine ? firstLine.slice(0, 60) : "") || "问答沉淀";
+    await createPersonalNote({
+      title,
+      content: props.message.content,
+      category: "问答沉淀",
+      tags: ["ChatSR"],
+    });
+    messageApi.success("已存入个人知识库");
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "存入个人知识库失败");
+  } finally {
+    savingNote.value = false;
+  }
+}
+
+async function exportReply(format: "md" | "docx") {
+  if (!props.message.content || exportingFmt.value) return;
+  exportingFmt.value = format;
+  try {
+    const firstLine = (parts.value.body || "")
+      .split(/\r?\n/)
+      .map((l) => l.replace(/^#+\s*/, "").trim())
+      .find(Boolean);
+    const baseName = firstLine ? firstLine.slice(0, 36) : "chatsr-reply";
+    await exportDocumentFile(props.message.content, format, { filename: baseName });
+    messageApi.success(format === "md" ? "已导出 Markdown 文件" : "已导出 Word 文件");
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "导出失败");
+  } finally {
+    exportingFmt.value = "";
+  }
+}
 const emit = defineEmits<{
   (event: "open-source", source: ChatSource): void;
   (event: "delete-turn"): void;
+  (event: "regenerate"): void;
   (event: "ask-followup", question: string): void;
 }>();
 
@@ -121,7 +169,6 @@ function onMarkdownClick(event: MouseEvent) {
 
 const COLLAPSE_MIN_CHARS = 260;
 const collapsed = ref(false);
-const trajectoryExpanded = ref(false);
 const trajectorySteps = computed(() => props.message.trajectory || []);
 const MODE_LABELS: Record<string, string> = {
   reading: "深度精读",
@@ -187,24 +234,6 @@ function toggleCollapse() {
 
 const previewImages = computed(() => props.message.images || []);
 const previewIndex = ref<number | null>(null);
-const previewFigure = computed(() => {
-  if (previewIndex.value === null) return null;
-  return previewImages.value[previewIndex.value] ?? null;
-});
-const previewCaption = computed(() => (previewFigure.value ? figureCaption(previewFigure.value) : ""));
-
-const zoom = ref(1);
-const pan = ref({ x: 0, y: 0 });
-const dragging = ref(false);
-const viewRef = ref<HTMLElement | null>(null);
-let panOrigin: { x: number; y: number; ox: number; oy: number } | null = null;
-
-const ZOOM_MIN = 1;
-const ZOOM_MAX = 4;
-
-const viewStyle = computed(() => ({
-  transform: `translate(${pan.value.x}px, ${pan.value.y}px) scale(${zoom.value})`,
-}));
 
 function figureCaption(img: { caption?: string; page?: number | null }) {
   return img.caption || (img.page ? `第 ${img.page} 页配图` : "文献配图");
@@ -212,120 +241,7 @@ function figureCaption(img: { caption?: string; page?: number | null }) {
 
 function openPreview(index: number) {
   previewIndex.value = index;
-  resetView();
 }
-
-function closePreview() {
-  previewIndex.value = null;
-  resetView();
-}
-
-function resetView() {
-  zoom.value = 1;
-  pan.value = { x: 0, y: 0 };
-  dragging.value = false;
-  panOrigin = null;
-}
-
-function clampPan() {
-  const el = viewRef.value;
-  if (!el || zoom.value <= 1) {
-    pan.value = { x: 0, y: 0 };
-    return;
-  }
-  const boundX = ((zoom.value - 1) * el.clientWidth) / 2;
-  const boundY = ((zoom.value - 1) * el.clientHeight) / 2;
-  pan.value = {
-    x: Math.max(-boundX, Math.min(boundX, pan.value.x)),
-    y: Math.max(-boundY, Math.min(boundY, pan.value.y)),
-  };
-}
-
-function setZoom(next: number) {
-  const rounded = Math.round(next * 100) / 100;
-  zoom.value = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, rounded));
-  clampPan();
-}
-
-function onWheel(event: WheelEvent) {
-  if (!previewFigure.value) return;
-  const step = event.deltaY < 0 ? 1.15 : 1 / 1.15;
-  setZoom(zoom.value * step);
-}
-
-function toggleZoom() {
-  if (zoom.value > 1) resetView();
-  else setZoom(2);
-}
-
-function onPanStart(event: PointerEvent) {
-  if (zoom.value <= 1) return;
-  const el = event.currentTarget as HTMLElement;
-  el.setPointerCapture?.(event.pointerId);
-  panOrigin = { x: event.clientX, y: event.clientY, ox: pan.value.x, oy: pan.value.y };
-  dragging.value = true;
-}
-
-function onPanMove(event: PointerEvent) {
-  if (!panOrigin || !dragging.value) return;
-  const next = {
-    x: panOrigin.ox + (event.clientX - panOrigin.x),
-    y: panOrigin.oy + (event.clientY - panOrigin.y),
-  };
-  pan.value = next;
-  clampPan();
-}
-
-function onPanEnd(event: PointerEvent) {
-  if (!panOrigin) return;
-  const el = event.currentTarget as HTMLElement;
-  try {
-    el.releasePointerCapture?.(event.pointerId);
-  } catch {
-    /* 指针已释放 */
-  }
-  panOrigin = null;
-  dragging.value = false;
-}
-
-function stepFigure(delta: number) {
-  const total = previewImages.value.length;
-  if (total < 2 || previewIndex.value === null) return;
-  previewIndex.value = (previewIndex.value + delta + total) % total;
-  resetView();
-}
-
-function onPreviewKey(event: KeyboardEvent) {
-  if (previewIndex.value === null) return;
-  if (event.key === "Escape") {
-    closePreview();
-    return;
-  }
-  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
-    stepFigure(event.key === "ArrowLeft" ? -1 : 1);
-    return;
-  }
-  if (event.key === "+" || event.key === "=" || event.key === "-") {
-    setZoom(zoom.value * (event.key === "-" ? 1 / 1.2 : 1.2));
-    return;
-  }
-  if (event.key === "0") resetView();
-}
-
-watch(previewIndex, (value) => {
-  if (value === null) {
-    window.removeEventListener("keydown", onPreviewKey);
-    document.body.style.overflow = "";
-  } else {
-    window.addEventListener("keydown", onPreviewKey);
-    document.body.style.overflow = "hidden";
-  }
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onPreviewKey);
-  document.body.style.overflow = "";
-});
 
 watch(
   () => [props.message.role, props.message.content],
@@ -398,19 +314,7 @@ async function copyMarkdown() {
       :class="{ 'is-thinking': message.pending }"
       aria-hidden="true"
     >
-      <svg class="gemini-avatar-spark" viewBox="0 0 28 28" fill="none">
-        <defs>
-          <linearGradient id="chatsr-msg-spark" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stop-color="#4285F4" />
-            <stop offset="50%" stop-color="#9B72CB" />
-            <stop offset="100%" stop-color="#D96570" />
-          </linearGradient>
-        </defs>
-        <path
-          d="M14 2C14.8 9.2 18.8 13.2 26 14C18.8 14.8 14.8 18.8 14 26C13.2 18.8 9.2 14.8 2 14C9.2 13.2 13.2 9.2 14 2Z"
-          fill="url(#chatsr-msg-spark)"
-        />
-      </svg>
+      <BrandLogo class="gemini-avatar-spark" :size="28" />
     </div>
 
     <div class="bubble" :class="[message.role, { error: message.error }]">
@@ -449,41 +353,12 @@ async function copyMarkdown() {
             <span class="typing-status">矩阵已就绪，正在流式归纳横向对比结论…</span>
           </div>
 
-          <div
+          <TrajectoryPanel
             v-if="message.role === 'assistant' && trajectorySteps.length"
-            class="trajectory-panel"
-          >
-            <button
-              type="button"
-              class="trajectory-toggle"
-              :aria-expanded="trajectoryExpanded"
-              @click="trajectoryExpanded = !trajectoryExpanded"
-            >
-              <SparklesIcon class="ow-icon ow-icon-xs trajectory-icon" aria-hidden="true" />
-              <span>思考与取证轨迹（{{ trajectorySteps.length }} 步）</span>
-              <span v-if="modeLabel" class="trajectory-mode-pill">{{ modeLabel }}</span>
-              <span v-if="skillLabel" class="trajectory-skill-pill">{{ skillLabel }}</span>
-              <ChevronDownIcon
-                class="ow-icon ow-icon-xs trajectory-chevron"
-                :class="{ 'is-open': trajectoryExpanded }"
-                aria-hidden="true"
-              />
-            </button>
-            <ol v-if="trajectoryExpanded" class="trajectory-list">
-              <li
-                v-for="(step, idx) in trajectorySteps"
-                :key="idx"
-                class="trajectory-step"
-                :class="`is-${step.status || 'ok'}`"
-              >
-                <span class="trajectory-dot" aria-hidden="true"></span>
-                <div class="trajectory-content">
-                  <span class="trajectory-label">{{ step.label }}</span>
-                  <span v-if="step.detail" class="trajectory-detail">{{ step.detail }}</span>
-                </div>
-              </li>
-            </ol>
-          </div>
+            :steps="trajectorySteps"
+            :mode-label="modeLabel"
+            :skill-label="skillLabel"
+          />
 
           <div v-if="parts.body" class="md-body" v-html="html" @click="onMarkdownClick"></div>
 
@@ -574,6 +449,49 @@ async function copyMarkdown() {
             {{ copied ? "已复制" : "复制" }}
           </button>
           <button
+            v-if="!message.pending && message.role === 'assistant'"
+            type="button"
+            class="tool-btn"
+            :disabled="Boolean(exportingFmt)"
+            title="导出为 Markdown (.md)"
+            @click="exportReply('md')"
+          >
+            <ArrowDownTrayIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+            导出 MD
+          </button>
+          <button
+            v-if="!message.pending && message.role === 'assistant'"
+            type="button"
+            class="tool-btn"
+            :disabled="Boolean(exportingFmt)"
+            title="导出为 Word (.docx)"
+            @click="exportReply('docx')"
+          >
+            <DocumentTextIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+            {{ exportingFmt === "docx" ? "导出中…" : "导出 Word" }}
+          </button>
+          <button
+            v-if="!message.pending && message.role === 'assistant'"
+            type="button"
+            class="tool-btn"
+            :disabled="savingNote"
+            title="将本条回答存入个人知识库"
+            @click="saveToPersonalKb"
+          >
+            <FolderPlusIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+            {{ savingNote ? "保存中…" : "存入个人库" }}
+          </button>
+          <button
+            v-if="props.canRegenerate && !message.pending && message.role === 'assistant'"
+            type="button"
+            class="tool-btn"
+            title="重新生成本轮回答"
+            @click="emit('regenerate')"
+          >
+            <ArrowPathIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+            重新生成
+          </button>
+          <button
             v-if="props.canDelete && message.role === 'assistant'"
             type="button"
             class="tool-btn is-danger"
@@ -613,212 +531,11 @@ async function copyMarkdown() {
       </template>
     </div>
 
-    <Teleport to="body">
-      <div
-        v-if="previewFigure"
-        class="figure-lightbox"
-        role="dialog"
-        aria-modal="true"
-        @click.self="closePreview"
-        @wheel.prevent="onWheel"
-      >
-        <button
-          v-if="previewImages.length > 1"
-          type="button"
-          class="lightbox-nav lightbox-nav--prev"
-          aria-label="上一张配图"
-          @click.stop="stepFigure(-1)"
-        >
-          <ChevronLeftIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-        </button>
-
-        <div class="lightbox-stage">
-          <div class="lightbox-canvas">
-            <div
-              ref="viewRef"
-              class="lightbox-view"
-              :class="{ 'lightbox-view--zoom': zoom > 1, 'lightbox-view--dragging': dragging }"
-              :style="viewStyle"
-              @pointerdown="onPanStart"
-              @pointermove="onPanMove"
-              @pointerup="onPanEnd"
-              @pointercancel="onPanEnd"
-              @dblclick="toggleZoom"
-            >
-              <img :src="previewFigure.url" :alt="previewCaption" draggable="false" />
-            </div>
-          </div>
-
-          <div class="lightbox-foot">
-            <figcaption>{{ previewCaption }}</figcaption>
-            <div class="lightbox-tools">
-              <span v-if="previewImages.length > 1" class="lightbox-count">
-                {{ (previewIndex ?? 0) + 1 }} / {{ previewImages.length }}
-              </span>
-              <button
-                type="button"
-                class="lightbox-tool"
-                title="缩小"
-                aria-label="缩小"
-                :disabled="zoom <= 1"
-                @click="setZoom(zoom / 1.25)"
-              >
-                <MinusIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-              </button>
-              <span class="lightbox-zoom">{{ Math.round(zoom * 100) }}%</span>
-              <button
-                type="button"
-                class="lightbox-tool"
-                title="放大"
-                aria-label="放大"
-                :disabled="zoom >= 4"
-                @click="setZoom(zoom * 1.25)"
-              >
-                <PlusIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                class="lightbox-tool"
-                title="复位（双击图片亦可）"
-                aria-label="复位"
-                @click="resetView"
-              >
-                <ArrowPathIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <button
-          v-if="previewImages.length > 1"
-          type="button"
-          class="lightbox-nav lightbox-nav--next"
-          aria-label="下一张配图"
-          @click.stop="stepFigure(1)"
-        >
-          <ChevronRightIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-        </button>
-
-        <button type="button" class="lightbox-close" aria-label="关闭预览" @click="closePreview">
-          <XMarkIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-        </button>
-      </div>
-    </Teleport>
+    <FigureLightbox v-model:index="previewIndex" :images="previewImages" />
   </div>
 </template>
 
 <style scoped>
-.trajectory-panel {
-  margin-bottom: 14px;
-}
-
-.trajectory-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 0 13px;
-  border: 1px solid var(--chatsr-line-soft);
-  border-radius: 999px;
-  background: var(--chatsr-surface-subtle);
-  color: var(--chatsr-text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-}
-
-.trajectory-toggle:hover {
-  background: var(--chatsr-surface-muted);
-  border-color: var(--chatsr-line-strong);
-  color: var(--chatsr-text);
-}
-
-.trajectory-icon {
-  color: var(--chatsr-accent);
-}
-
-.trajectory-mode-pill {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--chatsr-accent-soft, rgba(26, 115, 232, 0.1));
-  color: var(--chatsr-accent);
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
-.trajectory-skill-pill {
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: rgba(16, 185, 129, 0.12);
-  color: #047857;
-  font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.5;
-}
-
-.trajectory-chevron {
-  transition: transform 0.16s ease;
-}
-
-.trajectory-chevron.is-open {
-  transform: rotate(180deg);
-}
-
-.trajectory-list {
-  list-style: none;
-  margin: 10px 0 0;
-  padding: 12px 16px;
-  border: 1px solid var(--chatsr-line-soft);
-  border-radius: 14px;
-  background: var(--chatsr-surface-subtle);
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.trajectory-step {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  font-size: 13.5px;
-  line-height: 1.55;
-}
-
-.trajectory-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-top: 7px;
-  border-radius: 50%;
-  background: var(--chatsr-accent);
-}
-
-.trajectory-step.is-warn .trajectory-dot {
-  background: #d97706;
-}
-
-.trajectory-step.is-error .trajectory-dot {
-  background: #dc2626;
-}
-
-.trajectory-content {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  min-width: 0;
-}
-
-.trajectory-label {
-  font-weight: 600;
-  color: var(--chatsr-text);
-}
-
-.trajectory-detail {
-  color: var(--chatsr-text-secondary);
-}
-
 .bubble-row {
   position: relative;
   display: flex;
@@ -1295,161 +1012,6 @@ async function copyMarkdown() {
   background: var(--chatsr-accent-wash);
   border-color: #a8c7fa;
   color: var(--chatsr-accent-hover);
-}
-
-/* Lightbox */
-.figure-lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 4000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 32px;
-  background: rgba(15, 23, 42, 0.84);
-  backdrop-filter: blur(4px);
-}
-
-.lightbox-stage {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  max-width: min(96vw, 1560px);
-  max-height: 90vh;
-  padding: 12px;
-  border-radius: 20px;
-  background: #ffffff;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.42);
-}
-
-.lightbox-canvas {
-  display: flex;
-  justify-content: center;
-  overflow: hidden;
-  max-width: min(96vw, 1500px);
-  max-height: calc(90vh - 96px);
-  border-radius: 12px;
-}
-
-.lightbox-view {
-  transform-origin: center center;
-  will-change: transform;
-  touch-action: none;
-  user-select: none;
-}
-
-.lightbox-view--zoom {
-  cursor: grab;
-}
-
-.lightbox-view--dragging {
-  cursor: grabbing;
-}
-
-.lightbox-view img {
-  display: block;
-  max-width: min(96vw, 1500px);
-  max-height: calc(90vh - 96px);
-  object-fit: contain;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-
-.lightbox-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  width: 100%;
-}
-
-.lightbox-stage figcaption {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  color: var(--chatsr-text-secondary);
-}
-
-.lightbox-tools {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--chatsr-surface-muted);
-}
-
-.lightbox-tool {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--chatsr-text-secondary);
-  cursor: pointer;
-}
-
-.lightbox-tool:hover:not(:disabled) {
-  background: #dfe5ee;
-}
-
-.lightbox-tool:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-.lightbox-zoom,
-.lightbox-count {
-  font-family: var(--chatsr-font-mono);
-  font-size: 12px;
-  color: var(--chatsr-muted);
-  padding: 0 4px;
-}
-
-.lightbox-nav,
-.lightbox-close {
-  position: fixed;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border: 1px solid rgba(255, 255, 255, 0.24);
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-
-.lightbox-nav:hover,
-.lightbox-close:hover {
-  background: rgba(255, 255, 255, 0.28);
-}
-
-.lightbox-nav {
-  top: 50%;
-  transform: translateY(-50%);
-}
-
-.lightbox-nav--prev {
-  left: 20px;
-}
-
-.lightbox-nav--next {
-  right: 20px;
-}
-
-.lightbox-close {
-  top: 18px;
-  right: 20px;
 }
 
 @media (max-width: 720px) {

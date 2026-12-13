@@ -7,7 +7,7 @@ import {
   NEllipsis,
   NEmpty,
   NInput,
-  NInputNumber,
+  NProgress,
   NSelect,
   NSwitch,
   NTag,
@@ -32,11 +32,13 @@ import {
   RectangleStackIcon,
   ServerStackIcon,
   TableCellsIcon,
+  TrashIcon,
   WrenchScrewdriverIcon,
 } from "@heroicons/vue/24/outline";
 
-import { uploadFiles } from "../api/corpus";
+import { fetchUploadJob, uploadFilesAsync, type AsyncUploadJob } from "../api/corpus";
 import {
+  batchDeleteDocuments,
   dedupeEnrich,
   deleteDocument,
   exportKb,
@@ -46,16 +48,16 @@ import {
   fetchIndexReport,
   fetchOverview,
   indexPending,
-  reindexDocument,
   repairIndex,
-  updateDocument,
 } from "../api/kb";
-import type { KbDocument, KbSection } from "../api/kb";
+import type { KbDocument } from "../api/kb";
 import InfoTip from "../components/InfoTip.vue";
+import KbDeleteModal from "../components/kb/KbDeleteModal.vue";
+import KbDetailPanel from "../components/kb/KbDetailPanel.vue";
 import PageHeader from "../components/PageHeader.vue";
 import { copyToClipboard, downloadTextFile } from "../lib/clipboard";
 import { refreshStatus } from "../bootstrap";
-import { formatBytes, formatTime } from "../state";
+import { formatBytes, formatTime, isAdmin } from "../state";
 import type { KbOverview } from "../types";
 
 const messageApi = useMessage();
@@ -118,36 +120,26 @@ const pagination = computed(() => ({
 const detailVisible = ref(false);
 const detailLoading = ref(false);
 const detail = ref<KbDocument | null>(null);
-const form = reactive({
-  title: "",
-  authors: "",
-  year: null as number | null,
-  venue: "",
-  tagsText: "",
-  note: "",
-  favorite: false,
-});
-const deleteFile = ref(false);
-const detailPanel = ref<HTMLElement | null>(null);
+const detailPanelComp = ref<InstanceType<typeof KbDetailPanel> | null>(null);
 const mainPanel = ref<HTMLElement | null>(null);
 const detailCardHeight = ref("");
 let mainObserver: ResizeObserver | null = null;
 
 function syncDetailCardHeight() {
   const main = mainPanel.value;
-  const detail = detailPanel.value;
-  if (!main || !detail) {
+  const detailEl = detailPanelComp.value?.rootEl ?? null;
+  if (!main || !detailEl) {
     detailCardHeight.value = "";
     return;
   }
   // 仅在两栏并排时对齐；窄屏堆叠时保持原有视口高度
-  if (detail.offsetLeft <= main.offsetLeft) {
+  if (detailEl.offsetLeft <= main.offsetLeft) {
     detailCardHeight.value = "";
     return;
   }
   const mainBottom = main.offsetTop + main.offsetHeight;
-  const viewportCap = window.innerHeight - detail.getBoundingClientRect().top - 20;
-  const height = Math.round(Math.min(mainBottom - detail.offsetTop, viewportCap));
+  const viewportCap = window.innerHeight - detailEl.getBoundingClientRect().top - 20;
+  const height = Math.round(Math.min(mainBottom - detailEl.offsetTop, viewportCap));
   detailCardHeight.value = height > 0 ? `${height}px` : "";
 }
 
@@ -170,18 +162,6 @@ function statusLabel(status: KbDocument["status"]) {
   if (status === "indexed") return "已索引";
   if (status === "pending") return "待索引";
   return "文件缺失";
-}
-
-function sectionLabel(section: KbSection) {
-  if (section.section_title) return section.section_title;
-  if (section.section_number) return `第 ${section.section_number} 节`;
-  return "未命名章节";
-}
-
-function sectionPages(section: KbSection) {
-  if (section.start_page && section.end_page) return `p.${section.start_page}–${section.end_page}`;
-  if (section.start_page) return `p.${section.start_page}`;
-  return "";
 }
 
 const columnMap: Record<string, DataTableColumn<KbDocument>> = {
@@ -306,22 +286,41 @@ const columnMap: Record<string, DataTableColumn<KbDocument>> = {
   actions: {
     title: "操作",
     key: "actions",
-    width: 66,
+    width: 112,
     fixed: "right" as const,
     render: (row) =>
-      h(
-        NButton,
-        {
-          size: "tiny",
-          quaternary: true,
-          type: "primary",
-          onClick: (event: MouseEvent) => {
-            event.stopPropagation();
-            openDetail(row.doc_id);
+      h("div", { class: "row-actions" }, [
+        h(
+          NButton,
+          {
+            size: "tiny",
+            quaternary: true,
+            type: "primary",
+            onClick: (event: MouseEvent) => {
+              event.stopPropagation();
+              openDetail(row.doc_id);
+            },
           },
-        },
-        { default: () => "详情" },
-      ),
+          { default: () => "详情" },
+        ),
+        ...(isAdmin()
+          ? [
+              h(
+                NButton,
+                {
+                  size: "tiny",
+                  quaternary: true,
+                  type: "error",
+                  onClick: (event: MouseEvent) => {
+                    event.stopPropagation();
+                    openDeleteModal([row]);
+                  },
+                },
+                { default: () => "删除" },
+              ),
+            ]
+          : []),
+      ]),
   },
 };
 
@@ -348,12 +347,64 @@ const columns = computed<DataTableColumns<KbDocument>>(() => {
           "actions",
         ];
   const titleWidth = isCompact.value ? 360 : 360;
-  return keys.map((key) =>
-    key === "title"
-      ? { ...columnMap[key], width: titleWidth, minWidth: titleWidth, maxWidth: titleWidth }
-      : columnMap[key],
-  );
+  return [
+    { type: "selection", width: 40 },
+    ...keys.map((key) =>
+      key === "title"
+        ? { ...columnMap[key], width: titleWidth, minWidth: titleWidth, maxWidth: titleWidth }
+        : columnMap[key],
+    ),
+  ];
 });
+
+const selectedDocIds = ref<string[]>([]);
+const selectedDocs = computed(() => {
+  const idSet = new Set(selectedDocIds.value);
+  return items.value.filter((item) => idSet.has(item.doc_id));
+});
+
+const deleteModalVisible = ref(false);
+const deleteTargets = ref<KbDocument[]>([]);
+const deleteSubmitting = ref(false);
+
+function openDeleteModal(targets: KbDocument[]) {
+  if (!targets.length) return;
+  deleteTargets.value = targets;
+  deleteModalVisible.value = true;
+}
+
+async function submitDeleteModal(withLocal: boolean) {
+  if (!deleteTargets.value.length || deleteSubmitting.value) return;
+  deleteSubmitting.value = true;
+  const targets = [...deleteTargets.value];
+  try {
+    if (targets.length === 1) {
+      const target = targets[0];
+      const res = await deleteDocument(target.doc_id, withLocal);
+      messageApi.success(res.deleted_file ? "已删除文献索引与本地源文件" : "已删除文献索引");
+      if (detail.value?.doc_id === target.doc_id) closeDetail();
+    } else {
+      const ids = targets.map((item) => item.doc_id);
+      const res = await batchDeleteDocuments(ids, withLocal);
+      const filePart = res.deleted_file_count ? `（含 ${res.deleted_file_count} 个本地源文件）` : "";
+      if (res.failed?.length) {
+        messageApi.warning(`已删除 ${res.deleted_count} 篇${filePart}，${res.failed.length} 篇失败`);
+      } else {
+        messageApi.success(`已删除 ${res.deleted_count} 篇文献${filePart}`);
+      }
+      if (detail.value && res.deleted_ids.includes(detail.value.doc_id)) closeDetail();
+    }
+    selectedDocIds.value = selectedDocIds.value.filter(
+      (id) => !targets.some((item) => item.doc_id === id),
+    );
+    deleteModalVisible.value = false;
+    await Promise.all([refreshAll(), refreshStatus()]);
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "删除失败");
+  } finally {
+    deleteSubmitting.value = false;
+  }
+}
 
 const tableScrollX = computed(() => (isNarrow.value ? 460 : isCompact.value ? 980 : 1700));
 
@@ -372,6 +423,8 @@ async function loadDocuments() {
     const data = await fetchDocuments({ ...query, tag: query.tag ?? "" });
     items.value = data.items;
     total.value = data.total;
+    const validIds = new Set(data.items.map((item) => item.doc_id));
+    selectedDocIds.value = selectedDocIds.value.filter((id) => validIds.has(id));
   } catch (error) {
     items.value = [];
     total.value = 0;
@@ -422,21 +475,12 @@ async function openDetail(docId: string) {
   detailVisible.value = true;
   detailLoading.value = true;
   try {
-    const doc = await fetchDocument(docId);
-    detail.value = doc;
-    form.title = doc.title ?? "";
-    form.authors = doc.authors ?? "";
-    form.year = doc.year ?? null;
-    form.venue = doc.venue ?? "";
-    form.tagsText = (doc.tags ?? []).join(", ");
-    form.note = doc.note ?? "";
-    form.favorite = Boolean(doc.favorite);
-    deleteFile.value = false;
+    detail.value = await fetchDocument(docId);
     detailLoading.value = false;
     // 等详情内容渲染完再滚动，避免内容撑高打断平滑滚动导致停在中途
     if (window.innerWidth <= 1180) {
       await nextTick();
-      detailPanel.value?.scrollIntoView({ block: "start" });
+      detailPanelComp.value?.rootEl?.scrollIntoView({ block: "start" });
     }
   } catch (error) {
     messageApi.error((error as Error)?.message || "读取文献详情失败");
@@ -451,64 +495,18 @@ function closeDetail() {
   detail.value = null;
 }
 
-async function saveMetadata() {
-  if (!detail.value) return;
-  const tags = form.tagsText
-    .split(/[,，、]+/)
-    .map((tag) => tag.trim())
-    .filter(Boolean);
-  try {
-    await updateDocument(detail.value.doc_id, {
-      title: form.title,
-      authors: form.authors,
-      year: form.year,
-      venue: form.venue,
-      tags,
-      note: form.note,
-      favorite: form.favorite,
-    });
-    messageApi.success("元数据已保存");
-    await Promise.all([loadDocuments(), loadOverview()]);
-  } catch (error) {
-    messageApi.error((error as Error)?.message || "保存失败");
-  }
+async function onDetailSaved() {
+  await Promise.all([loadDocuments(), loadOverview()]);
 }
 
-function confirmDelete() {
-  if (!detail.value) return;
-  const doc = detail.value;
-  dialog.warning({
-    title: "删除文献",
-    content: deleteFile.value
-      ? `将删除「${doc.title}」的索引记录，并从语料目录移除源文件。该操作不可撤销。`
-      : `将从索引中删除「${doc.title}」，源文件保留在语料目录。`,
-    positiveText: "删除",
-    negativeText: "取消",
-    onPositiveClick: async () => {
-      try {
-        await deleteDocument(doc.doc_id, deleteFile.value);
-        messageApi.success("文献已删除");
-        closeDetail();
-        await refreshAll();
-      } catch (error) {
-        messageApi.error((error as Error)?.message || "删除失败");
-      }
-    },
-  });
+async function onDetailDeleted() {
+  closeDetail();
+  await Promise.all([refreshAll(), refreshStatus()]);
 }
 
-async function reindex() {
-  if (!detail.value) return;
-  try {
-    const result = await reindexDocument(detail.value.doc_id);
-    const nextId = result?.doc_id || detail.value.doc_id;
-    const mode = result?.mode === "reembed" ? "（复用已入库分块）" : "";
-    messageApi.success(`已重建索引${mode}`);
-    await refreshAll();
-    await openDetail(nextId);
-  } catch (error) {
-    messageApi.error((error as Error)?.message || "重建索引失败");
-  }
+async function onDetailReindexed(nextId: string) {
+  await refreshAll();
+  await openDetail(nextId);
 }
 
 async function batchIndex() {
@@ -636,34 +634,37 @@ async function doExportBibtex() {
   }
 }
 
-async function copyActiveBibtex() {
-  if (!detail.value) return;
-  try {
-    const res = await fetchBibtex([detail.value.doc_id]);
-    if (!res.bibtex) {
-      messageApi.warning("未能生成该文献的 BibTeX");
-      return;
-    }
-    const ok = await copyToClipboard(res.bibtex);
-    if (ok) messageApi.success("已复制该文献的 BibTeX");
-    else messageApi.error("复制失败");
-  } catch (error) {
-    messageApi.error((error as Error)?.message || "复制 BibTeX 失败");
-  }
-}
-
 function onExportSelect(key: string | number) {
   if (key === "csv" || key === "json") void doExport(key);
   else if (key === "bibtex") void doExportBibtex();
 }
 
+const uploadJob = ref<AsyncUploadJob | null>(null);
+const uploadProgress = computed(() => {
+  const job = uploadJob.value;
+  if (!job || !job.total) return 0;
+  return Math.min(100, Math.round((job.processed / job.total) * 100));
+});
+
 async function handleUpload(options: UploadCustomRequestOptions) {
   const files = Array.isArray(options.file.file) ? options.file.file : [options.file.file];
   uploadCount.value += 1;
   try {
-    const result = await uploadFiles(files as File[]);
+    const start = await uploadFilesAsync(files as File[]);
+    let latest: AsyncUploadJob | null = null;
+    while (true) {
+      latest = await fetchUploadJob(start.job_id);
+      uploadJob.value = latest;
+      if (latest.status !== "running") break;
+      await new Promise((resolve) => setTimeout(resolve, 900));
+    }
+    if (latest.status === "error") {
+      throw new Error(latest.error || "上传解析失败");
+    }
     options.onFinish();
-    messageApi.success(result?.message ?? result?.detail ?? `已上传 ${files.length} 个文件`);
+    const failPart = latest.failed.length ? `，${latest.failed.length} 个失败` : "";
+    const skipPart = latest.skipped ? `，跳过 ${latest.skipped} 个` : "";
+    messageApi.success(`上传完成：新增 ${latest.added} 篇${skipPart}${failPart}`);
     query.page = 1;
     await Promise.all([refreshAll(), refreshStatus()]);
   } catch (error) {
@@ -671,6 +672,7 @@ async function handleUpload(options: UploadCustomRequestOptions) {
     messageApi.error((error as Error)?.message || "上传失败");
   } finally {
     uploadCount.value = Math.max(0, uploadCount.value - 1);
+    if (uploadCount.value === 0) uploadJob.value = null;
   }
 }
 
@@ -716,6 +718,7 @@ onBeforeUnmount(() => {
           补齐索引
         </NButton>
         <NButton
+          v-if="isAdmin()"
           class="head-btn"
           size="small"
           secondary
@@ -727,6 +730,7 @@ onBeforeUnmount(() => {
           修复索引
         </NButton>
         <NButton
+          v-if="isAdmin()"
           class="head-btn"
           size="small"
           secondary
@@ -756,8 +760,22 @@ onBeforeUnmount(() => {
             <div class="ingest-title-row">
               <span class="ingest-title">导入文献</span>
               <InfoTip text="把新论文加入本地语料库，后台自动解析、切分并建立索引，完成后可直接在问答页引用。" />
-              <span v-if="uploadCount" class="ingest-state">正在解析并建立索引…</span>
+              <span v-if="uploadCount" class="ingest-state">
+                <template v-if="uploadJob && uploadJob.total">
+                  正在解析 {{ uploadJob.processed }}/{{ uploadJob.total }}
+                  <template v-if="uploadJob.current_file"> · {{ uploadJob.current_file }}</template>
+                </template>
+                <template v-else>正在解析并建立索引…</template>
+              </span>
             </div>
+            <NProgress
+              v-if="uploadJob && uploadJob.status === 'running'"
+              type="line"
+              :percentage="uploadProgress"
+              :show-indicator="false"
+              :height="5"
+              style="margin-top: 6px; max-width: 260px"
+            />
             <div class="ingest-formats">
               <span>PDF</span>
               <span>DOCX</span>
@@ -837,6 +855,19 @@ onBeforeUnmount(() => {
                 <span class="table-count">{{ total }} 篇</span>
                 <InfoTip text="点击任意行查看元数据、章节结构与重建索引" />
               </div>
+              <div v-if="selectedDocIds.length && isAdmin()" class="batch-bar">
+                <span class="batch-count">已选 {{ selectedDocIds.length }} 篇</span>
+                <NButton
+                  size="tiny"
+                  type="error"
+                  secondary
+                  @click="openDeleteModal(selectedDocs)"
+                >
+                  <template #icon><TrashIcon class="ow-icon ow-icon-xs" aria-hidden="true" /></template>
+                  删除所选
+                </NButton>
+                <NButton size="tiny" quaternary @click="selectedDocIds = []">取消</NButton>
+              </div>
             </div>
           </template>
 
@@ -880,6 +911,8 @@ onBeforeUnmount(() => {
           <NDataTable
             remote
             size="small"
+            v-model:checked-row-keys="selectedDocIds"
+            :row-key="(row: KbDocument) => row.doc_id"
             :columns="columns"
             :data="items"
             :loading="loading"
@@ -899,127 +932,46 @@ onBeforeUnmount(() => {
         </NCard>
       </div>
 
-      <aside v-if="detailVisible" ref="detailPanel" class="kb-detail">
-        <NCard size="small" class="detail-card" :style="detailCardHeight ? { height: detailCardHeight } : undefined">
-          <template #header>
-            <div class="detail-head">
-              <div class="detail-heading">
-                <span class="detail-kicker">
-                  <RectangleStackIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-                  DOCUMENT RECORD
-                </span>
-                <span class="detail-title">{{ detail?.title || "文献详情" }}</span>
-              </div>
-              <NButton size="tiny" quaternary @click="closeDetail">关闭</NButton>
-            </div>
-          </template>
-
-          <div class="detail-scroll">
-            <div v-if="detailLoading" class="detail-loading">读取中…</div>
-            <div v-else-if="detail" class="detail-body">
-              <div class="detail-row">
-                <span class="detail-label">文件</span>
-                <span class="detail-value">{{ detail.file_name || "—" }}</span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">状态</span>
-                <NTag size="small" :bordered="false" :type="statusType(detail.status)">
-                  {{ statusLabel(detail.status) }}
-                </NTag>
-                <span class="detail-meta">
-                  {{ detail.section_count }} 章节 · {{ detail.chunk_count }} 片段 ·
-                  {{ formatBytes(detail.size_bytes) }}
-                </span>
-              </div>
-              <div class="detail-row">
-                <span class="detail-label">索引元数据</span>
-                <span class="detail-value">
-                  {{ detail.page_count ?? "—" }} 页 · 元数据更新 {{ formatTime(detail.metadata_updated_at) }}
-                </span>
-              </div>
-
-              <section class="detail-form">
-                <label class="detail-label">标题</label>
-                <NInput v-model:value="form.title" size="small" />
-
-                <div class="form-grid">
-                  <div>
-                    <label class="detail-label">作者</label>
-                    <NInput v-model:value="form.authors" size="small" placeholder="多个作者用逗号分隔" />
-                  </div>
-                  <div>
-                    <label class="detail-label">年份</label>
-                    <NInputNumber
-                      v-model:value="form.year"
-                      size="small"
-                      :min="1900"
-                      :max="2100"
-                      style="width: 100%"
-                    />
-                  </div>
-                </div>
-
-                <label class="detail-label">期刊 / 会议</label>
-                <NInput v-model:value="form.venue" size="small" />
-
-                <label class="detail-label">标签</label>
-                <NInput v-model:value="form.tagsText" size="small" placeholder="多个标签用逗号分隔" />
-
-                <label class="detail-label">备注</label>
-                <NInput
-                  v-model:value="form.note"
-                  type="textarea"
-                  size="small"
-                  :autosize="{ minRows: 2, maxRows: 4 }"
-                />
-
-                <div class="favorite-row">
-                  <label class="detail-label">收藏</label>
-                  <NSwitch v-model:value="form.favorite" size="small" />
-                </div>
-              </section>
-
-              <section v-if="detail.has_abstract" class="detail-abstract">
-                <span class="detail-label">摘要</span>
-                <p>{{ detail.abstract }}</p>
-              </section>
-
-              <section v-if="detail.sections?.length" class="detail-sections">
-                <span class="detail-label">章节结构（{{ detail.sections.length }} 节）</span>
-                <ul>
-                  <li v-for="section in detail.sections" :key="section.section_id">
-                    <span class="section-title">{{ sectionLabel(section) }}</span>
-                    <span class="section-meta">
-                      <span v-if="sectionPages(section)" class="section-pages">{{ sectionPages(section) }}</span>
-                      <span>{{ section.chunk_count }} 片段</span>
-                    </span>
-                  </li>
-                </ul>
-              </section>
-            </div>
-          </div>
-
-          <template #footer>
-            <div class="detail-footer">
-              <label class="delete-file">
-                <NSwitch v-model:value="deleteFile" size="small" />
-                <span>同时删除源文件</span>
-              </label>
-              <div class="footer-actions">
-                <NButton size="tiny" quaternary @click="copyActiveBibtex">复制 BibTeX</NButton>
-                <NButton size="tiny" type="error" ghost @click="confirmDelete">删除</NButton>
-                <NButton size="tiny" @click="reindex">重建索引</NButton>
-                <NButton size="tiny" type="primary" @click="saveMetadata">保存</NButton>
-              </div>
-            </div>
-          </template>
-        </NCard>
-      </aside>
+      <KbDetailPanel
+        v-if="detailVisible"
+        ref="detailPanelComp"
+        :detail="detail"
+        :loading="detailLoading"
+        :height="detailCardHeight"
+        @close="closeDetail"
+        @saved="onDetailSaved"
+        @deleted="onDetailDeleted"
+        @reindexed="onDetailReindexed"
+      />
     </div>
+
+    <KbDeleteModal
+      v-model:show="deleteModalVisible"
+      :targets="deleteTargets"
+      :submitting="deleteSubmitting"
+      @confirm="submitDeleteModal"
+    />
   </div>
 </template>
 
 <style scoped>
+.row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.batch-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.batch-count {
+  font-size: 12.5px;
+  color: var(--chatsr-text-secondary);
+}
+
 .head-buttons {
   display: flex;
   flex: none;
@@ -1111,215 +1063,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   gap: 3px;
-}
-
-.kb-detail {
-  position: sticky;
-  top: 20px;
-  scroll-margin-top: 20px;
-}
-
-.detail-card {
-  display: flex;
-  flex-direction: column;
-  height: calc(100dvh - 48px);
-  border-radius: var(--chatsr-r-card);
-}
-
-:deep(.detail-card > .n-card-content) {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.detail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.detail-title {
-  overflow: hidden;
-  font-family: var(--chatsr-font-display);
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--chatsr-text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.detail-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding-right: 8px;
-  scrollbar-color: rgba(17, 24, 39, 0.18) transparent;
-  scrollbar-width: thin;
-}
-
-.detail-scroll::-webkit-scrollbar {
-  width: 8px;
-}
-
-.detail-scroll::-webkit-scrollbar-track {
-  border-radius: 8px;
-  background: transparent;
-}
-
-.detail-scroll::-webkit-scrollbar-thumb {
-  background: rgba(17, 24, 39, 0.16);
-  border-radius: 8px;
-}
-
-.detail-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(17, 24, 39, 0.28);
-}
-
-.detail-loading {
-  padding: 36px 0;
-  font-size: 12.5px;
-  color: var(--chatsr-faint);
-  text-align: center;
-}
-
-.detail-body {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.detail-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 9px;
-  font-size: 13px;
-}
-
-.detail-label {
-  display: block;
-  margin-bottom: 5px;
-  font-family: var(--chatsr-font-body);
-  font-size: 12px;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: var(--chatsr-muted);
-  text-transform: none;
-}
-
-.detail-value {
-  overflow: hidden;
-  font-size: 13px;
-  color: var(--chatsr-text-secondary);
-  text-overflow: ellipsis;
-}
-
-.detail-meta {
-  font-size: 12.5px;
-  color: var(--chatsr-faint);
-}
-
-.detail-form {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  padding: 12px;
-  border: 1px solid var(--chatsr-line);
-  border-radius: var(--chatsr-r-control);
-  background: var(--chatsr-surface-sunken);
-}
-
-.form-grid {
-  display: grid;
-  grid-template-columns: 2fr 1fr;
-  gap: 10px;
-}
-
-.favorite-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.favorite-row .detail-label {
-  margin-bottom: 0;
-}
-
-.detail-abstract p {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.85;
-  color: var(--chatsr-text-secondary);
-  white-space: pre-wrap;
-}
-
-.detail-sections ul {
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.detail-sections li {
-  border-radius: 0;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 2px;
-  border-bottom: 1px solid var(--chatsr-line-soft);
-  font-size: 13px;
-  color: var(--chatsr-text-secondary);
-}
-
-.section-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.section-meta {
-  font-family: var(--chatsr-font-mono);
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--chatsr-faint);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.section-pages {
-  color: var(--chatsr-citation);
-}
-
-.detail-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding-top: 2px;
-}
-
-.delete-file {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--chatsr-muted);
-}
-
-.footer-actions {
-  display: flex;
-  gap: 6px;
 }
 
 .metric-ledger {

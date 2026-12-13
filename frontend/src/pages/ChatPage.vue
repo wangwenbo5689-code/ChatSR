@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { NDrawer, NDrawerContent, useDialog, useMessage } from "naive-ui";
+import { useDialog, useMessage } from "naive-ui";
 import { computed, nextTick, onActivated, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 
 defineOptions({ name: "ChatPage" });
@@ -20,15 +20,15 @@ import {
   XMarkIcon,
 } from "@heroicons/vue/24/outline";
 
+import BrandLogo from "../components/BrandLogo.vue";
 import ChatBubble from "../components/ChatBubble.vue";
 import InfoTip from "../components/InfoTip.vue";
-import PdfEvidenceViewer from "../components/PdfEvidenceViewer.vue";
+import SourceEvidenceDrawer from "../components/chat/SourceEvidenceDrawer.vue";
 import { refreshSessions } from "../bootstrap";
 import { deleteChatAttachment, streamChat, uploadChatAttachment } from "../api/chat";
 import { fetchSkills } from "../api/system";
 import { createSession, deleteSessionTurn } from "../api/sessions";
 import { composerDrafts, persistComposerDrafts } from "../lib/drafts";
-import { renderMarkdownCached } from "../lib/markdown";
 import { applySessionMemory, persistSettings, scopeTags, ui, navigate } from "../state";
 import type {
   ChatAttachmentInfo,
@@ -115,6 +115,13 @@ watch(
 );
 
 const attachment = ref<ChatAttachmentInfo | null>(null);
+watch(
+  attachment,
+  (val) => {
+    ui.hasAttachment = Boolean(val);
+  },
+  { immediate: true },
+);
 const attachmentInput = ref<HTMLInputElement | null>(null);
 const attachmentUploading = ref(false);
 const attachmentClearing = ref(false);
@@ -139,40 +146,12 @@ function toggleSkill(skillId: string) {
 const scrollEl = ref<HTMLElement | null>(null);
 const sourceDrawerVisible = ref(false);
 const activeSource = ref<ChatSource | null>(null);
-const activeSourceHtml = computed(() =>
-  activeSource.value?.text ? renderMarkdownCached(activeSource.value.text) : "",
-);
 const viewportWidth = ref(typeof window === "undefined" ? 1440 : window.innerWidth);
 
 const isMobileViewport = computed(() => viewportWidth.value <= 960);
 
-const sourceDrawerTab = ref<"text" | "pdf">("text");
-
-const pdfBaseUrl = computed(() => {
-  const hash = activeSource.value?.doc_hash;
-  if (!hash) return "";
-  return `/api/kb/documents/${encodeURIComponent(hash)}/pdf`;
-});
-
-const pdfViewerUrl = computed(() => {
-  if (!pdfBaseUrl.value) return "";
-  const page =
-    activeSource.value?.page && activeSource.value.page > 0 ? activeSource.value.page : 1;
-  return `${pdfBaseUrl.value}#page=${page}`;
-});
-
-const sourceDrawerWidth = computed(() => {
-  if (sourceDrawerTab.value === "pdf" && pdfViewerUrl.value) {
-    return Math.min(820, Math.max(540, viewportWidth.value - 80));
-  }
-  return Math.min(480, Math.max(340, viewportWidth.value - 40));
-});
-
 function openSource(source: ChatSource) {
   activeSource.value = source;
-  if (!source.doc_hash) {
-    sourceDrawerTab.value = "text";
-  }
   sourceDrawerVisible.value = true;
 }
 
@@ -579,6 +558,24 @@ function handlePdfAskSelection(payload: { text: string; page: number }) {
   messageApi.info("已填入选中原文追问，可直接发送或补充问题");
 }
 
+async function regenerateTurn(messageIndex: number) {
+  if (ui.streaming || !ui.currentSessionId) return;
+  const turnIndex = Math.floor(messageIndex / 2);
+  const question = ui.messages[turnIndex * 2];
+  if (!question || question.role !== "user") return;
+  const promptText = question.content;
+  try {
+    const payload = await deleteSessionTurn(ui.currentSessionId, turnIndex);
+    ui.messages = payload.messages;
+    applySessionMemory(payload.memory);
+    await refreshSessions();
+    draft.value = promptText;
+    await send();
+  } catch {
+    messageApi.error("重新生成失败");
+  }
+}
+
 function confirmDeleteTurn(messageIndex: number) {
   if (ui.streaming) {
     messageApi.warning("回答生成中，请先停止当前回答再删除对话");
@@ -659,19 +656,7 @@ onBeforeUnmount(() => {
       <!-- 空态：Gemini 风格垂直居中欢迎语 -->
       <section v-if="!ui.messages.length" class="welcome-hero">
         <div class="hero-kicker">
-          <svg class="hero-spark" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-            <defs>
-              <linearGradient id="chatsr-hero-grad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-                <stop offset="0%" stop-color="#4285F4" />
-                <stop offset="50%" stop-color="#9B72CB" />
-                <stop offset="100%" stop-color="#D96570" />
-              </linearGradient>
-            </defs>
-            <path
-              d="M14 2C14.8 9.2 18.8 13.2 26 14C18.8 14.8 14.8 18.8 14 26C13.2 18.8 9.2 14.8 2 14C9.2 13.2 13.2 9.2 14 2Z"
-              fill="url(#chatsr-hero-grad)"
-            />
-          </svg>
+          <BrandLogo class="hero-spark" :size="30" />
           <span>科研文献智能工作台</span>
         </div>
         <h2 class="hero-greeting">你好，今天想研读哪篇论文？</h2>
@@ -689,8 +674,10 @@ onBeforeUnmount(() => {
             :key="`${ui.currentSessionId || 'draft'}-${index}`"
             :message="item"
             :can-delete="!ui.streaming"
+            :can-regenerate="!ui.streaming && index === ui.messages.length - 1"
             @open-source="openSource"
             @delete-turn="confirmDeleteTurn(index)"
+            @regenerate="regenerateTurn(index)"
             @ask-followup="askFollowup"
           />
         </div>
@@ -1010,70 +997,12 @@ onBeforeUnmount(() => {
   </div>
 
   <!-- 原文与 PDF 溯源抽屉 -->
-  <NDrawer
+  <SourceEvidenceDrawer
     v-model:show="sourceDrawerVisible"
-    placement="right"
-    :width="sourceDrawerWidth"
-    :z-index="1300"
-    :auto-focus="false"
-  >
-    <NDrawerContent v-if="activeSource" closable>
-      <template #header>
-        <div class="source-drawer-head">
-          <span class="source-drawer-badge">[{{ activeSource.index }}]</span>
-          <span class="source-drawer-kicker">引用原文核验</span>
-        </div>
-      </template>
-      <h2 class="source-drawer-title">{{ activeSource.doc_title }}</h2>
-      <p class="source-drawer-meta">
-        {{ activeSource.section_title }}
-        <span v-if="activeSource.page"> · 第 {{ activeSource.page }} 页</span>
-      </p>
-      <div v-if="pdfViewerUrl" class="source-drawer-tabs">
-        <button
-          type="button"
-          class="source-tab-btn"
-          :class="{ active: sourceDrawerTab === 'text' }"
-          @click="sourceDrawerTab = 'text'"
-        >
-          原文摘录
-        </button>
-        <button
-          type="button"
-          class="source-tab-btn"
-          :class="{ active: sourceDrawerTab === 'pdf' }"
-          @click="sourceDrawerTab = 'pdf'"
-        >
-          PDF 原文{{ activeSource.page ? `（第 ${activeSource.page} 页）` : "" }}
-        </button>
-        <a
-          :href="pdfViewerUrl"
-          target="_blank"
-          rel="noopener"
-          class="source-tab-open"
-        >
-          新窗口打开 ↗
-        </a>
-      </div>
-      <div v-if="sourceDrawerTab === 'pdf' && pdfBaseUrl" class="source-pdf-wrap">
-        <PdfEvidenceViewer
-          :pdf-url="pdfBaseUrl"
-          :page="activeSource.page"
-          :bboxes="activeSource.bboxes"
-          :allow-ask="true"
-          @ask-selection="handlePdfAskSelection"
-        />
-      </div>
-      <div v-else class="source-drawer-body">
-        <div
-          v-if="activeSource.text"
-          class="md-body source-drawer-text"
-          v-html="activeSourceHtml"
-        ></div>
-        <p v-else class="source-drawer-empty">该来源没有可展示的原文段。</p>
-      </div>
-    </NDrawerContent>
-  </NDrawer>
+    :source="activeSource"
+    :viewport-width="viewportWidth"
+    @ask-selection="handlePdfAskSelection"
+  />
 </template>
 
 <style scoped>
@@ -1651,105 +1580,6 @@ onBeforeUnmount(() => {
   font-size: 14.5px;
   line-height: 1.55;
   color: var(--chatsr-muted);
-}
-
-/* Source Drawer Styles */
-.source-drawer-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.source-drawer-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--chatsr-accent-soft);
-  color: var(--chatsr-on-accent-soft);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.source-drawer-kicker {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--chatsr-text);
-}
-
-.source-drawer-title {
-  margin: 0;
-  font-family: var(--chatsr-font-display);
-  font-size: 18px;
-  font-weight: 600;
-  line-height: 1.4;
-  color: var(--chatsr-text);
-}
-
-.source-drawer-meta {
-  margin: 6px 0 0;
-  font-size: 13.5px;
-  color: var(--chatsr-muted);
-}
-
-.source-drawer-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--chatsr-line-soft);
-}
-
-.source-tab-btn {
-  padding: 6px 14px;
-  border: 0;
-  border-radius: 999px;
-  background: var(--chatsr-surface-muted);
-  color: var(--chatsr-text-secondary);
-  font-size: 13.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-
-.source-tab-btn.active {
-  background: var(--chatsr-accent-soft);
-  color: var(--chatsr-on-accent-soft);
-  font-weight: 600;
-}
-
-.source-tab-open {
-  margin-left: auto;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--chatsr-accent-hover);
-  text-decoration: none;
-}
-
-.source-tab-open:hover {
-  text-decoration: underline;
-}
-
-.source-drawer-body {
-  margin-top: 14px;
-}
-
-.source-drawer-text {
-  margin: 0;
-  font-size: 15px;
-  line-height: 1.82;
-  color: var(--chatsr-text);
-}
-
-.source-drawer-empty {
-  color: var(--chatsr-muted);
-  font-size: 14px;
-}
-
-.source-pdf-wrap {
-  margin-top: 12px;
 }
 
 @media (max-width: 720px) {

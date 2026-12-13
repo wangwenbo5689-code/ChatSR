@@ -2,6 +2,7 @@
 import {
   NButton,
   NCard,
+  NDropdown,
   NEmpty,
   NInput,
   NModal,
@@ -15,6 +16,7 @@ import {
 import type { UploadCustomRequestOptions } from "naive-ui";
 import { computed, onMounted, reactive, ref } from "vue";
 import {
+  ArrowDownTrayIcon,
   ArrowPathIcon,
   CloudArrowUpIcon,
   DocumentTextIcon,
@@ -39,6 +41,7 @@ import {
   type PersonalKbOverview,
   type PersonalKbSearchHit,
 } from "../api/personalKb";
+import { exportDocumentFile } from "../api/export";
 import InfoTip from "../components/InfoTip.vue";
 import PageHeader from "../components/PageHeader.vue";
 import { renderMarkdownCached } from "../lib/markdown";
@@ -240,6 +243,25 @@ async function runHybridSearch() {
   }
 }
 
+const exportOptions = [
+  { label: "导出 Markdown (.md)", key: "md" },
+  { label: "导出 Word (.docx)", key: "docx" },
+];
+
+async function handleExport(key: string | number) {
+  if (!activeDoc.value) return;
+  const fmt = key === "docx" ? "docx" : "md";
+  try {
+    await exportDocumentFile(editContent.value || "", fmt, {
+      title: editTitle.value.trim() || activeDoc.value.title,
+      filename: editTitle.value.trim() || activeDoc.value.title,
+    });
+    messageApi.success(fmt === "md" ? "已导出 Markdown 文件" : "已导出 Word 文件");
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "导出失败");
+  }
+}
+
 onMounted(() => {
   void refreshAll();
 });
@@ -412,6 +434,12 @@ onMounted(() => {
                 分块 ({{ activeDoc.chunks?.length ?? 0 }})
               </NButton>
               <NButton size="tiny" secondary :loading="saving" @click="reindexCurrentDoc">重建索引</NButton>
+              <NDropdown trigger="click" :options="exportOptions" @select="handleExport">
+                <NButton size="tiny" secondary>
+                  <template #icon><ArrowDownTrayIcon class="ow-icon ow-icon-xs" aria-hidden="true" /></template>
+                  导出
+                </NButton>
+              </NDropdown>
               <NButton size="tiny" type="primary" :loading="saving" @click="saveCurrentDoc">保存</NButton>
               <NButton size="tiny" type="error" ghost @click="confirmDeleteDoc">
                 <template #icon><TrashIcon class="ow-icon ow-icon-xs" aria-hidden="true" /></template>

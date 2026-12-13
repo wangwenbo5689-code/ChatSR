@@ -1,5 +1,6 @@
 import { reactive } from "vue";
 
+import { composerDrafts } from "./lib/drafts";
 import type {
   ChatMessage,
   CorpusBootstrapStatus,
@@ -8,6 +9,7 @@ import type {
   SessionMemory,
 } from "./types";
 import type { AcademicSkill, GenerationLimits } from "./api/system";
+import type { AuthUser } from "./api/auth";
 
 const PAGES = ["chat", "settings", "llm", "kb", "personal_kb"] as const;
 export type PageKey = (typeof PAGES)[number];
@@ -20,8 +22,17 @@ export interface UiStatus {
   bootstrap: CorpusBootstrapStatus | null;
 }
 
+export interface AuthState {
+  checked: boolean;
+  enabled: boolean;
+  needsSetup: boolean;
+  user: AuthUser | null;
+  inviteCode: string;
+}
+
 interface UiState {
   page: PageKey;
+  auth: AuthState;
   sessions: SessionItem[];
   currentSessionId: string;
   settingsSessionId: string;
@@ -40,6 +51,7 @@ interface UiState {
   limits: GenerationLimits | null;
   skills: AcademicSkill[];
   streaming: boolean;
+  hasAttachment: boolean;
   sidebarCollapsed: boolean;
   mobileSidebarOpen: boolean;
   newChatSignal: number;
@@ -68,6 +80,13 @@ const saved = readSettings();
 
 export const ui = reactive<UiState>({
   page: "chat",
+  auth: {
+    checked: false,
+    enabled: false,
+    needsSetup: false,
+    user: null,
+    inviteCode: "",
+  },
   sessions: [],
   currentSessionId: "",
   settingsSessionId: "",
@@ -86,6 +105,7 @@ export const ui = reactive<UiState>({
   limits: null,
   skills: [],
   streaming: false,
+  hasAttachment: false,
   sidebarCollapsed: false,
   mobileSidebarOpen: false,
   newChatSignal: 0,
@@ -143,6 +163,21 @@ export function scopeTags(): string[] {
 
 export function hasScopeFilter(): boolean {
   return scopeTags().length > 0 || ui.yearFrom !== null || ui.yearTo !== null || ui.favoriteOnly;
+}
+
+export function isAdmin(): boolean {
+  if (!ui.auth.enabled) return true;
+  return ui.auth.user?.role === "admin";
+}
+
+export function isCurrentSessionEmpty(): boolean {
+  if (!ui.currentSessionId) return false;
+  const draftText = (composerDrafts[ui.currentSessionId] ?? "").trim();
+  return ui.messages.length === 0 && !draftText && !ui.hasAttachment;
+}
+
+export function isNewChatDisabled(): boolean {
+  return ui.streaming || (ui.page === "chat" && isCurrentSessionEmpty());
 }
 
 export function currentPageFromHash(): PageKey {
