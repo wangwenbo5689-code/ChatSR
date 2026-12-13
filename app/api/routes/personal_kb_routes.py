@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
 from app.api.app_context import get_app_context
+from app.api.auth_deps import get_current_user
 from app.api.route_utils import run_action
+from app.services.auth_service import AuthUser
 
 router = APIRouter(prefix="/api/personal-kb", tags=["personal-knowledge-base"])
 
@@ -33,10 +35,10 @@ class PersonalSearchRequest(BaseModel):
 
 
 @router.get("/overview")
-def personal_kb_overview(request: Request):
+def personal_kb_overview(request: Request, user: AuthUser = Depends(get_current_user)):
     context = get_app_context(request)
     return run_action(
-        lambda: context.personal_kb_service.overview(context.model),
+        lambda: context.personal_kb_service.overview(context.model, user_id=user.user_id),
         "获取个人知识库概览失败",
     )
 
@@ -49,6 +51,7 @@ def personal_kb_documents(
     tag: str = "",
     page: int = 1,
     page_size: int = 50,
+    user: AuthUser = Depends(get_current_user),
 ):
     context = get_app_context(request)
     return run_action(
@@ -58,23 +61,32 @@ def personal_kb_documents(
             tag=tag,
             page=page,
             page_size=page_size,
+            user_id=user.user_id,
         ),
         "获取个人知识库列表失败",
     )
 
 
 @router.get("/documents/{doc_id}")
-def personal_kb_document_detail(request: Request, doc_id: str):
+def personal_kb_document_detail(
+    request: Request,
+    doc_id: str,
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
     return run_action(
-        lambda: {"document": context.personal_kb_service.get_document(doc_id)},
+        lambda: {"document": context.personal_kb_service.get_document(doc_id, user_id=user.user_id)},
         "获取个人资料详情失败",
         key_error_detail="未找到该个人资料",
     )
 
 
 @router.post("/notes")
-def personal_kb_create_note(request: Request, payload: PersonalNoteCreate):
+def personal_kb_create_note(
+    request: Request,
+    payload: PersonalNoteCreate,
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
     try:
         doc = context.personal_kb_service.create_note(
@@ -83,6 +95,7 @@ def personal_kb_create_note(request: Request, payload: PersonalNoteCreate):
             content=payload.content,
             category=payload.category,
             tags=payload.tags,
+            user_id=user.user_id,
         )
         return {"ok": True, "document": doc}
     except ValueError as exc:
@@ -95,6 +108,7 @@ def personal_kb_upload(
     files: list[UploadFile] = File(...),
     category: str = Form("个人资料"),
     tags_json: str = Form(""),
+    user: AuthUser = Depends(get_current_user),
 ):
     context = get_app_context(request)
     created: list[dict] = []
@@ -111,6 +125,7 @@ def personal_kb_upload(
                 raw_bytes=raw,
                 category=category,
                 tags=tags_json,
+                user_id=user.user_id,
             )
             created.append(doc)
         except (ValueError, RuntimeError) as exc:
@@ -123,7 +138,12 @@ def personal_kb_upload(
 
 
 @router.patch("/documents/{doc_id}")
-def personal_kb_update(request: Request, doc_id: str, payload: PersonalDocPatch):
+def personal_kb_update(
+    request: Request,
+    doc_id: str,
+    payload: PersonalDocPatch,
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
     return run_action(
         lambda: {
@@ -135,6 +155,7 @@ def personal_kb_update(request: Request, doc_id: str, payload: PersonalDocPatch)
                 content=payload.content,
                 category=payload.category,
                 tags=payload.tags,
+                user_id=user.user_id,
             ),
         },
         "更新个人资料失败",
@@ -143,26 +164,45 @@ def personal_kb_update(request: Request, doc_id: str, payload: PersonalDocPatch)
 
 
 @router.delete("/documents/{doc_id}")
-def personal_kb_delete(request: Request, doc_id: str):
+def personal_kb_delete(
+    request: Request,
+    doc_id: str,
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
-    deleted = context.personal_kb_service.delete_document(context.model, doc_id)
+    deleted = context.personal_kb_service.delete_document(
+        context.model, doc_id, user_id=user.user_id
+    )
     if not deleted:
         raise HTTPException(status_code=404, detail="未找到该个人资料")
     return {"ok": True, "deleted": True}
 
 
 @router.post("/documents/{doc_id}/reindex")
-def personal_kb_reindex(request: Request, doc_id: str):
+def personal_kb_reindex(
+    request: Request,
+    doc_id: str,
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
     return run_action(
-        lambda: {"ok": True, "document": context.personal_kb_service.reindex_document(context.model, doc_id)},
+        lambda: {
+            "ok": True,
+            "document": context.personal_kb_service.reindex_document(
+                context.model, doc_id, user_id=user.user_id
+            ),
+        },
         "重建个人资料索引失败",
         key_error_detail="未找到该个人资料",
     )
 
 
 @router.post("/search")
-def personal_kb_search(request: Request, payload: PersonalSearchRequest):
+def personal_kb_search(
+    request: Request,
+    payload: PersonalSearchRequest,
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
     return run_action(
         lambda: {
@@ -172,6 +212,7 @@ def personal_kb_search(request: Request, payload: PersonalSearchRequest):
                 top_k=payload.top_k,
                 category=payload.category,
                 doc_ids=payload.doc_ids or None,
+                user_id=user.user_id,
             )
         },
         "检索个人知识库失败",

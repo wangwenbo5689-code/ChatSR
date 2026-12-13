@@ -1,8 +1,9 @@
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from app.api.app_context import get_app_context
+from app.api.auth_deps import get_current_user, require_admin
 from app.core.skill_registry import default_skill_registry
 from app.services.llm_settings_service import (
     LlmSettingsError,
@@ -31,7 +32,11 @@ _LOCAL_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
 
 def _require_local_request(request: Request) -> None:
-    """LLM 读写/测试涉及服务地址与密钥，只允许本机直连调用，拒绝经反代转发的远端请求。"""
+    """单机无认证模式下限制仅本机访问；开启多用户认证后由 require_admin 鉴权。"""
+    state = getattr(request.app, "state", None)
+    context = getattr(state, "context", None)
+    if context is not None and getattr(getattr(context, "config", None), "auth_enabled", False):
+        return
     client_host = request.client.host if request.client else ""
     if client_host not in _LOCAL_CLIENT_HOSTS:
         raise HTTPException(status_code=403, detail="LLM 设置仅允许在本机访问")
@@ -78,7 +83,7 @@ class RerankSettingsPayload(BaseModel):
     apply: bool = Field(True, description="保存后是否立即热应用")
 
 
-@router.get("/api/skills")
+@router.get("/api/skills", dependencies=[Depends(get_current_user)])
 def list_skills():
     """列出可用的 CCF-A 科研写作、审稿与选题技能。"""
     return {"skills": default_skill_registry.list_skills()}
@@ -132,7 +137,7 @@ def health(request: Request):
     }
 
 
-@router.get("/api/system/config")
+@router.get("/api/system/config", dependencies=[Depends(get_current_user)])
 def system_config(request: Request):
     context = get_app_context(request)
     return {
@@ -141,14 +146,14 @@ def system_config(request: Request):
     }
 
 
-@router.get("/api/system/llm")
+@router.get("/api/system/llm", dependencies=[Depends(require_admin)])
 def get_llm_settings(request: Request):
     """读取 LLM API 设置；API Key 只返回掩码。"""
     _require_local_request(request)
     return read_llm_settings(get_app_context(request))
 
 
-@router.patch("/api/system/llm")
+@router.patch("/api/system/llm", dependencies=[Depends(require_admin)])
 def patch_llm_settings(payload: LlmSettingsPayload, request: Request):
     """保存一条 LLM 配置；apply=true 时同时热应用。"""
     _require_local_request(request)
@@ -158,7 +163,7 @@ def patch_llm_settings(payload: LlmSettingsPayload, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/system/llm/profiles/{profile_id}/apply")
+@router.post("/api/system/llm/profiles/{profile_id}/apply", dependencies=[Depends(require_admin)])
 def apply_llm_settings_profile(profile_id: str, request: Request):
     """把指定配置档案应用到当前运行时。"""
     _require_local_request(request)
@@ -168,7 +173,7 @@ def apply_llm_settings_profile(profile_id: str, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.delete("/api/system/llm/profiles/{profile_id}")
+@router.delete("/api/system/llm/profiles/{profile_id}", dependencies=[Depends(require_admin)])
 def delete_llm_settings_profile(profile_id: str, request: Request):
     """删除指定配置档案，不强制切换当前运行时。"""
     _require_local_request(request)
@@ -178,7 +183,7 @@ def delete_llm_settings_profile(profile_id: str, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/system/llm/test")
+@router.post("/api/system/llm/test", dependencies=[Depends(require_admin)])
 def test_llm_settings(payload: LlmSettingsPayload, request: Request):
     """按提交配置发起一次极短请求，验证模型服务连通性；不保存配置。"""
     _require_local_request(request)
@@ -188,14 +193,14 @@ def test_llm_settings(payload: LlmSettingsPayload, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/api/system/embedding")
+@router.get("/api/system/embedding", dependencies=[Depends(require_admin)])
 def get_embedding_settings(request: Request):
     """读取嵌入模型 API 设置；API Key 只返回掩码。"""
     _require_local_request(request)
     return read_embedding_settings(get_app_context(request))
 
 
-@router.patch("/api/system/embedding")
+@router.patch("/api/system/embedding", dependencies=[Depends(require_admin)])
 def patch_embedding_settings(payload: EmbeddingSettingsPayload, request: Request):
     """保存嵌入模型设置；apply=true 时热替换运行时。"""
     _require_local_request(request)
@@ -205,7 +210,7 @@ def patch_embedding_settings(payload: EmbeddingSettingsPayload, request: Request
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/system/embedding/profiles/{profile_id}/apply")
+@router.post("/api/system/embedding/profiles/{profile_id}/apply", dependencies=[Depends(require_admin)])
 def apply_embedding_settings_profile(profile_id: str, request: Request):
     """把指定嵌入模型配置档案应用到当前运行时。"""
     _require_local_request(request)
@@ -215,7 +220,7 @@ def apply_embedding_settings_profile(profile_id: str, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.delete("/api/system/embedding/profiles/{profile_id}")
+@router.delete("/api/system/embedding/profiles/{profile_id}", dependencies=[Depends(require_admin)])
 def delete_embedding_settings_profile(profile_id: str, request: Request):
     """删除指定嵌入模型配置档案。"""
     _require_local_request(request)
@@ -225,7 +230,7 @@ def delete_embedding_settings_profile(profile_id: str, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/system/embedding/test")
+@router.post("/api/system/embedding/test", dependencies=[Depends(require_admin)])
 def test_embedding_settings(payload: EmbeddingSettingsPayload, request: Request):
     """验证 Embedding API 连通性；不保存配置。"""
     _require_local_request(request)
@@ -235,14 +240,14 @@ def test_embedding_settings(payload: EmbeddingSettingsPayload, request: Request)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/api/system/rerank")
+@router.get("/api/system/rerank", dependencies=[Depends(require_admin)])
 def get_rerank_settings(request: Request):
     """读取重排模型 API 设置；API Key 只返回掩码。"""
     _require_local_request(request)
     return read_rerank_settings(get_app_context(request))
 
 
-@router.patch("/api/system/rerank")
+@router.patch("/api/system/rerank", dependencies=[Depends(require_admin)])
 def patch_rerank_settings(payload: RerankSettingsPayload, request: Request):
     """保存重排模型设置；apply=true 时热替换运行时。"""
     _require_local_request(request)
@@ -252,7 +257,7 @@ def patch_rerank_settings(payload: RerankSettingsPayload, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/system/rerank/profiles/{profile_id}/apply")
+@router.post("/api/system/rerank/profiles/{profile_id}/apply", dependencies=[Depends(require_admin)])
 def apply_rerank_settings_profile(profile_id: str, request: Request):
     """把指定重排模型配置档案应用到当前运行时。"""
     _require_local_request(request)
@@ -262,7 +267,7 @@ def apply_rerank_settings_profile(profile_id: str, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.delete("/api/system/rerank/profiles/{profile_id}")
+@router.delete("/api/system/rerank/profiles/{profile_id}", dependencies=[Depends(require_admin)])
 def delete_rerank_settings_profile(profile_id: str, request: Request):
     """删除指定重排模型配置档案。"""
     _require_local_request(request)
@@ -272,7 +277,7 @@ def delete_rerank_settings_profile(profile_id: str, request: Request):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.post("/api/system/rerank/test")
+@router.post("/api/system/rerank/test", dependencies=[Depends(require_admin)])
 def test_rerank_settings(payload: RerankSettingsPayload, request: Request):
     """验证 Rerank API 连通性；不保存配置。"""
     _require_local_request(request)

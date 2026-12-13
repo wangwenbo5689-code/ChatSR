@@ -1,9 +1,10 @@
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 
 from app.api.app_context import get_app_context
+from app.api.auth_deps import get_current_user, require_admin
 from app.api.route_utils import run_action
 
-router = APIRouter()
+router = APIRouter(dependencies=[Depends(get_current_user)])
 
 
 @router.get("/api/embeddings/status")
@@ -30,7 +31,7 @@ def embeddings_status(request: Request):
     }
 
 
-@router.post("/api/embeddings/save")
+@router.post("/api/embeddings/save", dependencies=[Depends(require_admin)])
 def save_embeddings(request: Request):
     context = get_app_context(request)
     return run_action(
@@ -39,7 +40,7 @@ def save_embeddings(request: Request):
     )
 
 
-@router.post("/api/embeddings/load")
+@router.post("/api/embeddings/load", dependencies=[Depends(require_admin)])
 def load_embeddings(request: Request):
     context = get_app_context(request)
     return run_action(

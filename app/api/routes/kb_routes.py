@@ -18,14 +18,19 @@
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.api.app_context import get_app_context
+from app.api.auth_deps import get_current_user, require_admin
 from app.api.route_utils import run_action
 
-router = APIRouter(prefix="/api/kb", tags=["knowledge-base"])
+router = APIRouter(
+    prefix="/api/kb",
+    tags=["knowledge-base"],
+    dependencies=[Depends(get_current_user)],
+)
 
 _DOC_HASH_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 _FIGURE_FILENAME_RE = re.compile(r"^p[0-9]{1,4}_[0-9]{1,3}\.png$")
@@ -41,6 +46,13 @@ class KbDocumentPatch(BaseModel):
     tags: list[str] | None = Field(None, description="标签列表")
     note: str | None = Field(None, description="备注")
     favorite: bool | None = Field(None, description="是否收藏")
+
+
+class KbBatchDeleteRequest(BaseModel):
+    """批量删除文献请求体。"""
+
+    doc_ids: list[str] = Field(..., min_length=1, max_length=200, description="待删除文献 ID 列表")
+    delete_file: bool = Field(False, description="是否同时删除本地源文件")
 
 
 @router.get("/overview")
@@ -171,7 +183,7 @@ def kb_update_document(request: Request, doc_id: str, payload: KbDocumentPatch):
     )
 
 
-@router.delete("/documents/{doc_id}")
+@router.delete("/documents/{doc_id}", dependencies=[Depends(require_admin)])
 def kb_delete_document(request: Request, doc_id: str, delete_file: bool = False):
     context = get_app_context(request)
     return run_action(
@@ -182,6 +194,20 @@ def kb_delete_document(request: Request, doc_id: str, delete_file: bool = False)
             delete_file=delete_file,
         ),
         "删除文献失败",
+    )
+
+
+@router.post("/documents/batch-delete", dependencies=[Depends(require_admin)])
+def kb_batch_delete_documents(request: Request, payload: KbBatchDeleteRequest):
+    context = get_app_context(request)
+    return run_action(
+        lambda: context.kb_service.batch_delete_documents(
+            context.model,
+            context.rag_lock,
+            payload.doc_ids,
+            delete_file=payload.delete_file,
+        ),
+        "批量删除文献失败",
     )
 
 
@@ -216,7 +242,7 @@ def kb_index_report(request: Request):
     )
 
 
-@router.post("/repair-index")
+@router.post("/repair-index", dependencies=[Depends(require_admin)])
 def kb_repair_index(request: Request, dry_run: bool = False):
     context = get_app_context(request)
     return run_action(
@@ -229,7 +255,7 @@ def kb_repair_index(request: Request, dry_run: bool = False):
     )
 
 
-@router.post("/dedupe-enrich")
+@router.post("/dedupe-enrich", dependencies=[Depends(require_admin)])
 def kb_dedupe_enrich(request: Request, delete_duplicates: bool = True):
     context = get_app_context(request)
     return run_action(

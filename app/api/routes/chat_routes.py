@@ -14,6 +14,7 @@ from fastapi.responses import StreamingResponse
 from loguru import logger
 
 from app.api.app_context import get_app_context
+from app.api.auth_deps import get_current_user
 from app.api.route_utils import (
     ChatStreamForm,
     clamp_generation_params,
@@ -24,6 +25,7 @@ from app.api.route_utils import (
 )
 from app.core.mode_registry import ModeContext, default_mode_registry
 from app.core.skill_registry import default_skill_registry
+from app.services.auth_service import AuthUser
 from app.services.chat_attachment_service import ChatAttachmentError
 from app.services.comparison_agent import ASPECTS, ComparisonAgent
 from app.services.comparison_chat import detect_comparison_intent
@@ -83,13 +85,18 @@ def _raise_attachment_error(exc: ChatAttachmentError):
 def upload_chat_attachment(
     request: Request,
     file: UploadFile = File(...),
+    user: AuthUser = Depends(get_current_user),
 ):
     """上传对话附件并解析为纯文本上下文，不写入知识库。"""
     context = get_app_context(request)
     service = context.chat_attachment_service
     try:
         data = file.file.read(service.max_file_size_bytes + 1)
-        return service.create_from_bytes(file.filename or "attachment", data)
+        return service.create_from_bytes(
+            file.filename or "attachment",
+            data,
+            owner_id=user.user_id,
+        )
     except ChatAttachmentError as exc:
         _raise_attachment_error(exc)
     finally:
@@ -97,10 +104,16 @@ def upload_chat_attachment(
 
 
 @router.delete("/api/chat/attachments/{attachment_id}")
-def delete_chat_attachment(request: Request, attachment_id: str):
+def delete_chat_attachment(
+    request: Request,
+    attachment_id: str,
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
     try:
-        deleted = context.chat_attachment_service.delete(attachment_id)
+        deleted = context.chat_attachment_service.delete(
+            attachment_id, owner_id=user.user_id
+        )
     except ChatAttachmentError as exc:
         _raise_attachment_error(exc)
     return {"ok": True, "deleted": bool(deleted)}
@@ -111,6 +124,7 @@ def chat_stream(
     request: Request,
     background_tasks: BackgroundTasks,
     form: ChatStreamForm = Depends(_build_chat_stream_form),
+    user: AuthUser = Depends(get_current_user),
 ):
     context = get_app_context(request)
     limits = context.config.generation_limits
@@ -121,6 +135,11 @@ def chat_stream(
         context.session_store.validate_session_id,
         "无效的会话ID",
     )
+    with context.session_lock:
+        if session_id in context.sessions and not context.session_store.is_owned_by(
+            context.sessions[session_id], user.user_id
+        ):
+            raise HTTPException(status_code=404, detail="session not found")
     skill_spec = default_skill_registry.get(form.skill_id)
     effective_temp = (
         skill_spec.temperature_hint
@@ -144,7 +163,9 @@ def chat_stream(
     scope_doc_hashes = None
     if attachment_id:
         try:
-            attachment = context.chat_attachment_service.get_public_info(attachment_id)
+            attachment = context.chat_attachment_service.get_public_info(
+                attachment_id, owner_id=user.user_id
+            )
         except ChatAttachmentError as exc:
             _raise_attachment_error(exc)
         # 附件模式与知识库检索互斥：即使前端残留了文档选择 / 标签 / 年份，也不参与检索。
@@ -386,6 +407,7 @@ def chat_stream(
             skill_id=form.skill_id,
             kb_source=kb_source,
             personal_kb_service=context.personal_kb_service,
+            user_id=user.user_id,
         ),
         media_type="text/event-stream",
         headers={

@@ -2,18 +2,23 @@
 
 import json
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from loguru import logger
 from pydantic import BaseModel, Field
 
 from app.api.app_context import get_app_context
+from app.api.auth_deps import get_current_user
 from app.services.comparison_agent import ASPECTS, ComparisonAgent
 from app.services.reading_agent import ReadingAgent
 from app.services.reading_agent_agentic import AgenticReadingAgent
 from app.services.reading_cache import comparison_result_cache, reading_result_cache
 
-router = APIRouter(prefix="/api/agents", tags=["research-agents"])
+router = APIRouter(
+    prefix="/api/agents",
+    tags=["research-agents"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 class ReadingRequest(BaseModel):
