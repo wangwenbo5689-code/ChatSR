@@ -1,6 +1,12 @@
 # ChatSR
 
-ChatSR 是一个基于 FastAPI 的本地科研文献 RAG 问答服务，支持 Ollama / DeepSeek / OpenAI 兼容 / Anthropic 模型调用（默认 32K 上下文）。核心能力包括文献导入与 Docling 解析、分层检索、查询扩展、证据不足拒答、带章节/页码的引用、引用原文抽屉、PDF 内嵌配图、会话级结构化记忆、每会话独立检索配置、LLM API 多配置管理与运行时热切换、文献库管理、流式回答与 Vue 3 前端。
+ChatSR 是一个基于 FastAPI + Vue 3 的本地科研文献与个人知识库智能工作台，支持 Ollama / DeepSeek / OpenAI 兼容 / Anthropic 模型热切换。核心能力包括：
+
+- **科研文献库**：Docling 分层解析与学术分块、Chroma + FTS5 + 重排混合检索、证据不足拒答、章节/页码溯源、PDF 原文高亮与选区追问、同步/异步批量上传进度、文献批量本地删除与元数据去重回填。
+- **独立个人知识库**：与文献库完全隔离的 SQLite + FTS5 + 独立 Chroma 向量库，支持 Markdown 标题面包屑分块、代码/表格原子保护、问答一键「存入个人库」与双库联合检索。
+- **科研 Agent 与 CCF-A 技能**：自主精读 Agent、六维多文献对比矩阵、思维与取证轨迹（Trajectory）折叠面板、综述起草 / 顶会审稿 / 学术润色 / 选题挖掘技能。
+- **学术导出与 MCP 接入**：基于 Pandoc (`pypandoc-binary`) + `python-docx` 的 Markdown / Word（`.docx`，含原生 OMML 可编辑公式与 A4 学术排版）导出；内置 Streamable HTTP & Stdio MCP Server，供 Claude Code / Cursor / Codex 直接检索、精读、对比与写入个人笔记。
+- **课题组多人协作（可选）**：`--auth-enabled` 开启后由首位管理员初始化，成员凭邀请码自助注册；会话、个人知识库、对话附件按账号隔离，文献库全组共享，删文献/改模型/管成员仅管理员可做；`/mcp` 与网页共用登录态，个人库工具只操作当前账号的文档。
 
 ## 目录结构
 
@@ -14,8 +20,11 @@ ChatSR 是一个基于 FastAPI 的本地科研文献 RAG 问答服务，支持 O
     - `corpus_routes.py`：文件上传与导入
     - `session_routes.py`：会话列表、详情、重命名、删除、会话检索范围更新
     - `chat_routes.py`：流式问答
-    - `kb_routes.py`：科研文献知识库管理（概览、列表、详情、元数据、删除、重建索引、一致性扫描/修复、去重回填、导出）
-    - `agent_routes.py`：P2 科研 Agent（单篇精读、多文献对比、对比维度清单）
+    - `kb_routes.py`：科研文献知识库管理（概览、列表、详情、元数据、单篇/批量删除、重建索引、一致性扫描/修复、去重回填、导出）
+    - `personal_kb_routes.py`：独立个人知识库管理与混合检索
+    - `export_routes.py`：Markdown 与 Word (`.docx`) 文档及会话导出
+    - `mcp_routes.py`：MCP Server（Streamable HTTP 端点）
+    - `agent_routes.py`：科研 Agent（单篇精读、多文献对比、对比维度清单）
 - `app/core`：RAG 核心能力
   - `rag.py`：统一编排检索、生成和索引操作
   - `rag_common.py`：共享常量、默认配置与工具函数（避免循环导入）

@@ -151,3 +151,5 @@ content
 # IDE 本地配置与设计稿预览产物，不属于源码
 .idea/
 ui-design-runs/
+eval_results/
+logs/*.log

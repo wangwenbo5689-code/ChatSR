@@ -1,0 +1,114 @@
+============================================================
+ChatSR 启动说明（Windows / cmd.exe）
+============================================================
+
+重要参数已集中到项目根目录的 config.ini 文件，改配置无需改代码。
+
+# 1) 设置 API 密钥（推荐用环境变量，避免写进文件泄露）
+#    - DeepSeek 用于对话生成；硅基流动（SiliconFlow）用于 BGE-M3 向量 + BGE-Reranker-v2-M3 重排（0 显存占用）
+set DEEPSEEK_API_KEY=sk-你的DeepSeek密钥
+set SILICONFLOW_API_KEY=sk-你的硅基流动密钥
+#    PowerShell 写法：
+#    $env:DEEPSEEK_API_KEY="sk-你的DeepSeek密钥"
+#    $env:SILICONFLOW_API_KEY="sk-你的硅基流动密钥"
+#
+# 1B) 可选：预下载纯离线 FP16 同模型兜底（断网自动切换，共用同一份 chroma_bgem3 索引）：
+#    .venv\Scripts\python.exe scripts\prefetch_models.py --skip-docling --embedding bge-m3 --rerank jina-reranker-v2-base-multilingual
+
+# 2) 进入项目目录
+cd /d E:\chatSR\projects\ChatSR\ChatSR-main
+
+# 3) 安装依赖（首次或依赖变化时执行）
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# 3B) GPU 环境必做：Windows 的 PyPI 默认装的是 CPU 版 torch（检索会慢 ~10 倍），
+#     需从 CUDA 源重装 torch，并保证三者版本配对（torch 2.6.0 ↔ torchvision 0.21.0 ↔ torchaudio 2.6.0）：
+.venv\Scripts\python.exe -m pip uninstall -y torch torchvision torchaudio
+.venv\Scripts\python.exe -m pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+#     装完后 config.ini 的 [llm] 段设置 device = cuda（留空则自动探测）
+
+# 4A) 启动服务（推荐：host/port 等全部读 config.ini）
+.venv\Scripts\python.exe -m app.api.fastapi_app
+
+# 4B) 或用 uvicorn 启动（host/port 在此命令里指定；仅本机访问用 127.0.0.1）
+.venv\Scripts\python.exe -m uvicorn app.api.fastapi_app:app --host 127.0.0.1 --port 8000
+
+# 5) 浏览器打开
+http://localhost:8000
+
+# 5B) 课题组多人使用（可选）：开启登录与成员管理
+#    首次启动后浏览器会引导你初始化管理员账号（只有第一个账号能初始化），
+#    之后学生用邀请码自助注册；会话、个人知识库、对话附件按账号隔离，
+#    文献库全组共享，删除文献/改模型/管成员仅管理员可做。
+#      python -m app.api.fastapi_app --auth-enabled
+#    或环境变量： set CHATSR_AUTH_ENABLED=1
+#    邀请码初始值 LAB-CHATSR，可在网页"成员管理"里改（4~32 位），
+#    也可启动时指定： --auth-invite-code LAB-2026
+#
+#    局域网访问注意：
+#    - 默认监听 127.0.0.1，同组同学要访问必须把 host 改成 0.0.0.0（或指定网卡 IP），
+#      此时网页走明文 HTTP，密码和会话 Cookie 会以明文过网，只建议在实验室内网使用；
+#      要跨网段/公网访问，请在前面套一层 Nginx/Caddy 做 HTTPS 反代，
+#      并把 auth_routes.py 里 _set_session_cookie 的 secure=True 打开。
+#    - 登录接口有失败节流：同一 IP + 用户名 5 分钟内连续失败 5 次会短暂返回 429。
+#    - 删除成员会级联清理该成员的会话、个人库文档和对话附件，不可恢复。
+
+# 6) MCP（可选）：让 Claude Code / Cursor / Codex 等外部 Agent 调用本机知识库
+#    服务端随 4A/4B 一起启动，不需要额外进程；先自检：
+curl.exe http://127.0.0.1:8000/mcp/info
+#    仅支持 stdio 的客户端用桥接脚本转发（默认转发到 http://127.0.0.1:8000/mcp）：
+.venv\Scripts\python.exe scripts\chatsr_mcp_stdio.py
+#    换端点： set CHATSR_MCP_URL=http://127.0.0.1:8000/mcp
+#    客户端配置示例（mcpServers 段）：
+#    {
+#      "mcpServers": {
+#        "chatsr": {
+#          "command": "E:\\chatSR\\projects\\ChatSR\\ChatSR-main\\.venv\\Scripts\\python.exe",
+#          "args": ["E:\\chatSR\\projects\\ChatSR\\ChatSR-main\\scripts\\chatsr_mcp_stdio.py"],
+#          "env": { "CHATSR_MCP_URL": "http://127.0.0.1:8000/mcp" }
+#        }
+#      }
+#    }
+#    鉴权：单机模式（未开 --auth-enabled）下 /mcp 与以前一样直连可用；
+#    开启多用户后 /mcp 与网页共用登录态，HTTP 方式需带 chatsr_session Cookie
+#    或 Authorization: Bearer <token>；stdio 桥接用环境变量传 token：
+#    set CHATSR_MCP_TOKEN=<网页登录后浏览器里 chatsr_session 的值>
+#    个人库工具（list_personal_docs / search_personal_kb / create_personal_note）
+#    只操作当前登录用户的文档，不再跨用户可见。
+
+
+------------------------------------------------------------
+config.ini 里可改的重要参数（节选）
+------------------------------------------------------------
+[server]    host / port
+[auth]      enabled(true/false) / invite_code（开启多人登录，也可用命令行参数）
+[llm]       gen_model_type(deepseek|ollama) / gen_model_name /
+            api_protocol / api_base_url / api_key / api_timeout / ollama_host
+[rerank]    rerank_model_name
+[chunking]  chunk_size / chunk_overlap
+[history]   history_max_turns / history_keep_last_turns
+[retrieval] query_expansion
+[docling]   docling_use_ocr / docling_table_structure
+[storage]   chroma_persist_directory
+
+优先级：命令行参数 > 环境变量 > config.ini > 代码内置默认值。
+临时改用别的配置文件： set CHATSR_CONFIG=D:\path\to\other.ini
+
+
+------------------------------------------------------------
+说明
+------------------------------------------------------------
+- Windows 的虚拟环境可执行文件在 .venv\Scripts\ 下（python.exe），
+  不是 Mac/Linux 的 .venv\bin\python。
+- 默认走 DeepSeek API（openai 兼容协议，模型 deepseek-chat），无需本地 Ollama。
+- 若 .venv\Scripts\python.exe 不存在（.venv 是 Mac 上建的），重建：
+    python -m venv .venv
+    .venv\Scripts\python.exe -m pip install -r requirements.txt
+- 想临时切回本地 Ollama：在 config.ini 把 gen_model_type 改成 ollama，
+  并确保 ollama serve 已启动、已 ollama pull qwen2.5:3b。
+- 注意：重新执行 pip install -r requirements.txt 会把 CUDA 版 torch 覆盖回 CPU 版，
+  之后需重新执行上面的 3B 步骤。可用 python -c "import torch; print(torch.cuda.is_available())" 验证（应输出 True）。
+- 个人知识库数据在 data\personal_kb\（personal_kb.db + files\），与文献库索引分离，
+  支持 md / txt / pdf / docx / tex / py / json / yaml / csv；笔记也可直接在网页「个人知识库」页新建。
+- MCP 工具清单、个人库接口与技能说明见 docs\mcp-and-personal-kb.md。
+- 科研技能放在 skills\<目录>\SKILL.md，新增或修改后需重启服务才生效。
