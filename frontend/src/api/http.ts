@@ -10,15 +10,20 @@ export class ApiError extends Error {
   }
 }
 
-async function parseError(response: Response, url = ""): Promise<ApiError> {
+/** 401 时派发全局登出事件，登录门 / 侧栏据此清空前端会话态。 */
+export function reportUnauthorized(status: number, url = ""): void {
   if (
-    response.status === 401 &&
+    status === 401 &&
     typeof window !== "undefined" &&
     typeof window.dispatchEvent === "function" &&
     !url.startsWith("/api/auth/")
   ) {
     window.dispatchEvent(new CustomEvent("chatsr:unauthorized"));
   }
+}
+
+async function parseError(response: Response, url = ""): Promise<ApiError> {
+  reportUnauthorized(response.status, url)
   let detail = `请求失败（HTTP ${response.status}）`;
   try {
     const body = await response.json();

@@ -1,4 +1,4 @@
-import { getJson, sendJson } from "./http";
+import { getJson, reportUnauthorized, sendJson } from "./http";
 
 export interface PersonalKbCategory {
   name: string;
@@ -96,6 +96,7 @@ export async function uploadPersonalFiles(files: File[], category = "个人资�
   const resp = await fetch("/api/personal-kb/upload", { method: "POST", body: form });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {
+    reportUnauthorized(resp.status, "/api/personal-kb/upload");
     throw new Error(typeof data?.detail === "string" ? data.detail : `上传失败（HTTP ${resp.status}）`);
   }
   return data as { ok: boolean; created: PersonalKbDocument[]; errors: string[] };

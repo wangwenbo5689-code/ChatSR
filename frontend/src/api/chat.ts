@@ -3,6 +3,7 @@
  * 帧格式为 `data: {json}\n\n`，事件类型 progress / start / delta / done / error。
  */
 import type { ComparisonResult } from "./agents";
+import { reportUnauthorized } from "./http";
 import type { ChatAttachmentInfo, ChatImage, ChatSource, TrajectoryStep } from "../types";
 
 export interface ChatRequest {
@@ -79,6 +80,7 @@ export async function uploadChatAttachment(file: File): Promise<ChatAttachmentIn
     body: form,
   });
   if (!response.ok) {
+    reportUnauthorized(response.status, "/api/chat/attachments");
     let detail = `附件上传失败（HTTP ${response.status}）`;
     try {
       const body = await response.json();
@@ -92,9 +94,11 @@ export async function uploadChatAttachment(file: File): Promise<ChatAttachmentIn
 }
 
 export async function deleteChatAttachment(attachmentId: string): Promise<void> {
-  await fetch(`/api/chat/attachments/${encodeURIComponent(attachmentId)}`, {
-    method: "DELETE",
-  });
+  const response = await fetch(
+    `/api/chat/attachments/${encodeURIComponent(attachmentId)}`,
+    { method: "DELETE" },
+  );
+  reportUnauthorized(response.status, "/api/chat/attachments");
 }
 
 /** 解析一帧 SSE（可含多行 data:），按事件类型分发给处理器；非 JSON 帧忽略。 */
@@ -139,6 +143,7 @@ export async function streamChat(
   });
 
   if (!response.ok) {
+    reportUnauthorized(response.status, "/api/chat/stream");
     let detail = `请求失败（HTTP ${response.status}）`;
     try {
       const body = await response.json();

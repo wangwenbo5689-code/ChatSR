@@ -1,4 +1,5 @@
 import { downloadTextFile } from "../lib/clipboard";
+import { reportUnauthorized } from "./http";
 
 export type ExportFormat = "md" | "docx";
 
@@ -47,6 +48,7 @@ export async function exportDocumentFile(
     }),
   });
   if (!response.ok) {
+    reportUnauthorized(response.status, "/api/export/document");
     const text = await response.text().catch(() => "");
     throw new Error(text || `导出 Word 失败 (${response.status})`);
   }
@@ -64,6 +66,7 @@ export async function exportSessionFile(
     `/api/sessions/${encodeURIComponent(sessionId)}/export?format=${format}`,
   );
   if (!response.ok) {
+    reportUnauthorized(response.status, `/api/sessions/${sessionId}/export`);
     const text = await response.text().catch(() => "");
     throw new Error(text || `导出会话失败 (${response.status})`);
   }

@@ -2,7 +2,7 @@
  * 科研 Agent 接口：单篇精读与多文献对比。
  * 两个 Agent 都只读当前 Chroma 章节/元素索引，返回的全部是抽取式证据，前端只做呈现。
  */
-import { getJson, sendJson } from "./http";
+import { getJson, reportUnauthorized, sendJson } from "./http";
 import type { ChatSourceBbox } from "../types";
 
 export interface AgentAspect {
@@ -216,6 +216,7 @@ export async function streamComparisonAgent(
   });
 
   if (!response.ok || !response.body) {
+    reportUnauthorized(response.status, "/api/agents/comparison/stream");
     let detail = `对比请求失败 (${response.status})`;
     try {
       const body = (await response.json()) as { detail?: string };
