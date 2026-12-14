@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 from fastapi.testclient import TestClient
 
 from app.api.app_config import build_runtime_config
+from app.api.auth_deps import SESSION_COOKIE_NAME
 from app.api.fastapi_app import create_app
 from app.api.routes.auth_routes import _reset_login_limits
 from app.services.auth_service import AuthService
@@ -315,3 +316,112 @@ def test_delete_user_cascades_sessions_notes_and_attachments() -> None:
                 raise AssertionError("删除账号后附件仍在")
             # 旧 token 立即失效，会话接口回到 401
             assert bob.get("/api/sessions").status_code == 401
+
+
+def test_legacy_attachments_are_claimed_not_shared() -> None:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        _reset_login_limits()
+        app = _build_auth_test_app(temp_dir)
+        ctx = app.state.context
+        with (
+            patch("os.path.isdir", return_value=True),
+            patch("urllib.request.urlopen"),
+            patch("app.api.fastapi_app.RagBootstrap.create_runtime", return_value=ctx.model),
+        ):
+            # 认证开启前上传的遗留附件，owner_id 为空
+            legacy = ctx.chat_attachment_service.create_from_bytes(
+                "legacy.txt", b"legacy attachment body", owner_id=""
+            )
+
+            admin = TestClient(app)
+            admin.post("/api/auth/setup", json={"username": "pi_admin", "password": "secret123"})
+            reg = TestClient(app)
+            reg.post(
+                "/api/auth/register",
+                json={"username": "bob", "password": "password2", "invite_code": "LAB-2026"},
+            )
+            admin_id = admin.get("/api/auth/status").json()["user"]["user_id"]
+            bob_id = reg.get("/api/auth/status").json()["user"]["user_id"]
+
+            # 认领后归属首位管理员，不再对其他成员可见
+            try:
+                ctx.chat_attachment_service.get_public_info(legacy["id"], owner_id=bob_id)
+            except ChatAttachmentNotFound:
+                pass
+            else:
+                raise AssertionError("遗留附件仍被其他成员读取")
+            claimed = ctx.chat_attachment_service.get_public_info(
+                legacy["id"], owner_id=admin_id
+            )
+            assert claimed["filename"] == "legacy.txt"
+
+
+def test_upload_jobs_are_scoped_to_owner() -> None:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        _reset_login_limits()
+        app = _build_auth_test_app(temp_dir)
+        with (
+            patch("os.path.isdir", return_value=True),
+            patch("urllib.request.urlopen"),
+            patch("app.api.fastapi_app.RagBootstrap.create_runtime", return_value=app.state.context.model),
+        ):
+            alice = TestClient(app)
+            bob = TestClient(app)
+            alice.post("/api/auth/setup", json={"username": "pi_admin", "password": "secret123"})
+            bob.post(
+                "/api/auth/register",
+                json={"username": "bob", "password": "password2", "invite_code": "LAB-2026"},
+            )
+
+            started = alice.post(
+                "/api/upload/async",
+                files={"files": ("alice-note.txt", b"uploaded by alice", "text/plain")},
+            )
+            assert started.status_code == 200
+            job_id = started.json()["job_id"]
+
+            # 归属人可轮询到任务，他人一律视为不存在
+            mine = alice.get(f"/api/upload/jobs/{job_id}")
+            assert mine.status_code == 200
+            assert mine.json()["total"] == 1
+            assert bob.get(f"/api/upload/jobs/{job_id}").status_code == 404
+
+
+def test_change_password_revokes_existing_tokens() -> None:
+    with tempfile.TemporaryDirectory() as temp_dir:
+        _reset_login_limits()
+        app = _build_auth_test_app(temp_dir)
+        with (
+            patch("os.path.isdir", return_value=True),
+            patch("urllib.request.urlopen"),
+            patch("app.api.fastapi_app.RagBootstrap.create_runtime", return_value=app.state.context.model),
+        ):
+            admin = TestClient(app)
+            admin.post("/api/auth/setup", json={"username": "pi_admin", "password": "secret123"})
+            old_token = admin.cookies.get(SESSION_COOKIE_NAME)
+            assert old_token
+
+            changed = admin.post(
+                "/api/auth/change-password",
+                json={"old_password": "secret123", "new_password": "secret456"},
+            )
+            assert changed.status_code == 200
+
+            # 当前浏览器凭换发的新 token 保持登录；改密前的旧 token 立即失效
+            assert admin.get("/api/sessions").status_code == 200
+            old_session = TestClient(app)
+            old_session.cookies.set(SESSION_COOKIE_NAME, old_token)
+            assert old_session.get("/api/sessions").status_code == 401
+
+            # 新密码可正常登录，旧密码被拒绝
+            relogin = TestClient(app)
+            assert relogin.post(
+                "/api/auth/login",
+                json={"username": "pi_admin", "password": "secret123"},
+            ).status_code == 401
+            relogin_ok = relogin.post(
+                "/api/auth/login",
+                json={"username": "pi_admin", "password": "secret456"},
+            )
+            assert relogin_ok.status_code == 200
+            assert relogin.get("/api/sessions").status_code == 200

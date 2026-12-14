@@ -407,6 +407,8 @@ class AuthService:
                 conn.commit()
             finally:
                 conn.close()
+        # 密码更换后撤销该用户既有会话：旧设备 / 旧标签页的 token 需重新登录换取。
+        self.revoke_user_tokens(user_id)
 
     def list_users(self) -> list[dict[str, Any]]:
         with self._lock:

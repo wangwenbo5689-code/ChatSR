@@ -37,10 +37,12 @@ class UploadJobManager:
         model: Any,
         rag_lock: threading.Lock,
         buffered: list[BufferedUpload],
+        owner_id: str = "",
     ) -> dict[str, Any]:
         job_id = uuid.uuid4().hex[:12]
         job_record: dict[str, Any] = {
             "job_id": job_id,
+            "owner_id": str(owner_id or ""),
             "status": "running",
             "total": len(buffered),
             "processed": 0,
@@ -93,10 +95,13 @@ class UploadJobManager:
         threading.Thread(target=_worker, daemon=True).start()
         return {"ok": True, "job_id": job_id, "total": len(buffered)}
 
-    def get_job(self, job_id: str) -> dict[str, Any] | None:
+    def get_job(self, job_id: str, *, owner_id: str = "") -> dict[str, Any] | None:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
+                return None
+            # 任务按用户隔离：非归属人轮询一律视为不存在，避免泄露文件名与失败详情。
+            if owner_id and str(job.get("owner_id") or "") != owner_id:
                 return None
             return {
                 **job,

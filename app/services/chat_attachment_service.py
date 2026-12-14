@@ -122,6 +122,26 @@ class ChatAttachmentService:
         except OSError as exc:
             raise ChatAttachmentError(f"删除附件失败: {exc}") from exc
 
+    def claim_unowned_attachments(self, owner_id: str) -> int:
+        """首次初始化课题组管理员时，将单机模式下遗留的对话附件归属给首位管理员。"""
+        owner = str(owner_id or "").strip()
+        if not owner:
+            return 0
+        claimed = 0
+        for path in self.storage_dir.glob("*.json"):
+            try:
+                record = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(record, dict):
+                continue
+            if str(record.get("owner_id") or ""):
+                continue
+            record["owner_id"] = owner
+            self._write_record(record)
+            claimed += 1
+        return claimed
+
     def delete_user_attachments(self, owner_id: str) -> int:
         """删除某用户上传过的全部对话附件（账号删除时级联清理）。"""
         owner = str(owner_id or "").strip()

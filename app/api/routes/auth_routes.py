@@ -133,6 +133,12 @@ def _claim_legacy_data(context, user_id: str) -> None:
     with context.session_lock:
         context.session_store.claim_unowned_sessions(context.sessions, user_id)
     context.personal_kb_service.claim_unowned_documents(context.model, user_id)
+    attachment_service = getattr(context, "chat_attachment_service", None)
+    if attachment_service is not None:
+        try:
+            attachment_service.claim_unowned_attachments(user_id)
+        except Exception as exc:  # noqa: BLE001 - 认领失败不应阻断初始化
+            logger.warning(f"failed to claim legacy attachments for user {user_id}: {exc}")
 
 
 def _cleanup_user_data(context, user_id: str) -> None:
@@ -251,6 +257,7 @@ def logout(request: Request, response: Response):
 @router.post("/change-password")
 def change_password(
     request: Request,
+    response: Response,
     payload: ChangePasswordRequest,
     user: AuthUser = Depends(get_current_user),
 ):
@@ -265,6 +272,9 @@ def change_password(
         )
     except AuthError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    # 旧会话已全部撤销；为当前浏览器换发新 token，保持本次登录态，其余设备需重新登录。
+    token = context.auth_service.create_token(user.user_id)
+    _set_session_cookie(response, token)
     return {"ok": True}
 
 
