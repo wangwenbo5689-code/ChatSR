@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -1788,13 +1789,20 @@ class FastApiArchitectureRefactorTests(unittest.TestCase):
         ):
             app = create_app(config)
             app.state.context.embedding_service.bootstrap_local_corpus = MagicMock()
-            app.state.context.sessions["11111111-1111-1111-1111-111111111111"] = {
-                "title": "测试会话",
-                "updated_at": 1,
-                "created_at": 1,
-                "history": [["你好", "你好呀"]],
-                "summary": "",
-            }
+            ctx = app.state.context
+            seed_sid = "11111111-1111-1111-1111-111111111111"
+            seed_now = int(time.time() * 1000)
+            ctx.session_store.create_session(ctx.sessions, seed_sid)
+            ctx.session_store.save_session(
+                seed_sid,
+                {
+                    "title": "测试会话",
+                    "created_at": seed_now,
+                    "updated_at": seed_now,
+                    "history": [["你好", "你好呀"]],
+                    "summary": "",
+                },
+            )
 
             with TestClient(app) as client:
                 health_response = client.get("/api/health")

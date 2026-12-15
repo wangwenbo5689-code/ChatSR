@@ -408,6 +408,7 @@ def chat_stream(
             kb_source=kb_source,
             personal_kb_service=context.personal_kb_service,
             user_id=user.user_id,
+            session_rlock=context.session_locks.lock_for(session_id),
         ),
         media_type="text/event-stream",
         headers={

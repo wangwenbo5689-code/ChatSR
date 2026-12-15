@@ -135,6 +135,37 @@ def test_session_cache_evicts_lru_and_reloads_from_sqlite(tmp_path) -> None:
     assert {item["id"] for item in listed} == {"s-0", "s-1", "s-2"}
 
 
+def test_session_summaries_filter_by_owner_and_cache_delitem_removes_row(tmp_path) -> None:
+    store = SessionStore(tmp_path / "sessions.db")
+    cache = store.create_cache(max_entries=8)
+
+    def _seed(sid: str, owner: str, title: str) -> None:
+        store.ensure_session(cache, sid, user_id=owner)
+        store.save_session(
+            sid,
+            {
+                "title": title,
+                "user_id": owner,
+                "history": [["q", "a"]],
+            },
+        )
+
+    _seed("s-a", "user-a", "甲会话")
+    _seed("s-b", "user-b", "乙会话")
+
+    a_items = store.list_session_summaries("user-a")
+    assert [item["id"] for item in a_items] == ["s-a"]
+    b_items = store.list_session_summaries("user-b")
+    assert [item["id"] for item in b_items] == ["s-b"]
+    all_items = store.list_session_summaries()
+    assert {item["id"] for item in all_items} == {"s-a", "s-b"}
+
+    # 缓存删除同步删除 SQLite 行，不再留孤儿记录
+    del cache["s-a"]
+    assert store.get_session_row("s-a") is None
+    assert store.get_session_row("s-b") is not None
+
+
 def test_chat_service_dual_kb_sources_unifies_and_indexes_personal_hits() -> None:
     existing = [
         {"index": 1, "source": "paper.pdf", "doc_title": "Paper A", "text": "lit 1"},

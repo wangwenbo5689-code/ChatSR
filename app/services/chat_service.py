@@ -134,35 +134,42 @@ class ChatService:
         skill_id: str | None = None,
         refresh_live_memory: bool = False,
         schedule_compress: bool = True,
+        session_rlock: Any = None,
     ) -> None:
-        with session_lock:
-            base_memory = memory_snapshot
-            if refresh_live_memory:
-                live_session = self.session_store.ensure_session(sessions, session_id)
-                base_memory = normalize_session_memory(
-                    (live_session.get("meta") or {}).get("memory")
+        if session_rlock is not None:
+            session_rlock.acquire()
+        try:
+            with session_lock:
+                base_memory = memory_snapshot
+                if refresh_live_memory:
+                    live_session = self.session_store.ensure_session(sessions, session_id)
+                    base_memory = normalize_session_memory(
+                        (live_session.get("meta") or {}).get("memory")
+                    )
+                updated_memory = update_session_memory(
+                    base_memory,
+                    question=message,
+                    answer=answer,
+                    sources=sources or [],
+                    scope=scope,
+                    abstained=abstained,
                 )
-            updated_memory = update_session_memory(
-                base_memory,
-                question=message,
-                answer=answer,
-                sources=sources or [],
-                scope=scope,
-                abstained=abstained,
-            )
-            final_history = self.session_store.store_chat_turn(
-                sessions,
-                session_id,
-                message,
-                answer,
-                sources=sources or [],
-                images=images or [],
-                memory=updated_memory,
-                comparison=comparison,
-                trajectory=trajectory,
-                mode_id=mode_id,
-                skill_id=skill_id,
-            )
+                final_history = self.session_store.store_chat_turn(
+                    sessions,
+                    session_id,
+                    message,
+                    answer,
+                    sources=sources or [],
+                    images=images or [],
+                    memory=updated_memory,
+                    comparison=comparison,
+                    trajectory=trajectory,
+                    mode_id=mode_id,
+                    skill_id=skill_id,
+                )
+        finally:
+            if session_rlock is not None:
+                session_rlock.release()
         if schedule_compress:
             background_tasks.add_task(
                 self._background_compress,
@@ -199,6 +206,7 @@ class ChatService:
         kb_source: str = "literature",
         personal_kb_service=None,
         user_id: str = "",
+        session_rlock: Any = None,
     ):
         query_id = str(uuid.uuid4())
         with session_lock:
@@ -368,6 +376,7 @@ class ChatService:
             active_skill_id=active_skill_id,
             personal_hits=personal_hits,
             user_id=user_id,
+            session_rlock=session_rlock,
         )
 
     @staticmethod
@@ -838,6 +847,7 @@ class ChatService:
         active_skill_id: str | None,
         personal_hits: list[dict[str, Any]],
         user_id: str = "",
+        session_rlock: Any = None,
     ):
         """流式执行附件问答、常规学术检索（含双库联合）或直接回答。"""
         assistant_full = ""
@@ -1074,6 +1084,7 @@ class ChatService:
                 mode_id=effective_mode_id,
                 skill_id=active_skill_id,
                 refresh_live_memory=True,
+                session_rlock=session_rlock,
             )
             self._log(
                 "info",

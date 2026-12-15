@@ -204,6 +204,43 @@ class SessionStore:
             logger.warning(f"failed to list session ids: {exc}")
             return []
 
+    def list_session_summaries(self, user_id: str | None = None) -> list[dict]:
+        """直接从 SQLite 按归属读取会话概要。
+
+        不遍历内存缓存，避免全表取 id 后逐条回读的 N+1 查询，也不会把其他用户
+        的会话灌入共享 LRU。
+        """
+        with self._db_lock:
+            conn = self._connect()
+            try:
+                if user_id:
+                    rows = conn.execute(
+                        "SELECT id, title, created_at, updated_at, history, summary, meta, user_id "
+                        "FROM sessions WHERE user_id = ? ORDER BY updated_at DESC",
+                        (user_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT id, title, created_at, updated_at, history, summary, meta, user_id "
+                        "FROM sessions ORDER BY updated_at DESC",
+                    ).fetchall()
+            finally:
+                conn.close()
+        items: list[dict] = []
+        for row in rows:
+            data = self._row_to_session(row)
+            if data is None:
+                continue
+            items.append(
+                {
+                    "id": str(row["id"]),
+                    "title": data.get("title", "新对话"),
+                    "updated_at": data.get("updated_at", 0),
+                    "message_count": len(data.get("history", [])) * 2,
+                }
+            )
+        return items
+
     def get_session(self, session_id: str) -> dict | None:
         row = self.get_session_row(session_id)
         if row is None:
@@ -665,6 +702,22 @@ def json_loads_safe(text) -> object:
         return []
 
 
+class SessionLockRegistry:
+    """按会话 ID 分桶的可重入锁注册表，串行化同一会话的并发读写。"""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[str, threading.RLock] = {}
+
+    def lock_for(self, session_id: str) -> threading.RLock:
+        with self._guard:
+            lock = self._locks.get(session_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._locks[session_id] = lock
+            return lock
+
+
 class SessionCache(MutableMapping[str, dict]):
     """以 SQLite SessionStore 为唯一事实来源的有界 LRU 会话缓存。"""
 
@@ -703,11 +756,10 @@ class SessionCache(MutableMapping[str, dict]):
 
     def __delitem__(self, key: str) -> None:
         with self._lock:
-            if key in self._cache:
-                del self._cache[key]
-                return
+            self._cache.pop(key, None)
         if self._store.get_session_row(key) is None:
             raise KeyError(key)
+        self._store.delete_session_rows([key])
 
     def _all_ids(self) -> list[str]:
         db_ids = self._store.list_session_ids()

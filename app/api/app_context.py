@@ -14,7 +14,7 @@ from app.services.corpus_service import CorpusService
 from app.services.embedding_lifecycle_service import EmbeddingLifecycleService
 from app.services.kb_service import KbService
 from app.services.personal_kb_service import PersonalKbService
-from app.services.session_store import SessionStore
+from app.services.session_store import SessionLockRegistry, SessionStore
 from app.services.upload_job_manager import UploadJobManager
 
 
@@ -31,6 +31,7 @@ class AppContext:
 
     config: ApiRuntimeConfig
     session_lock: threading.Lock
+    session_locks: SessionLockRegistry
     rag_lock: threading.Lock
     session_store: SessionStore
     corpus_service: CorpusService
@@ -69,6 +70,7 @@ def build_app_context(config: ApiRuntimeConfig) -> AppContext:
     return AppContext(
         config=config,
         session_lock=threading.Lock(),
+        session_locks=SessionLockRegistry(),
         rag_lock=threading.Lock(),
         session_store=session_store,
         corpus_service=corpus_service,

@@ -51,7 +51,7 @@ def _require_owned_session(context, session_id: str, user_id: str) -> dict:
 def get_sessions(request: Request, user: AuthUser = Depends(get_current_user)):
     context = get_app_context(request)
     with context.session_lock:
-        items = context.session_store.list_sessions(context.sessions, user_id=user.user_id)
+        items = context.session_store.list_session_summaries(user_id=user.user_id)
     return {"sessions": items}
 
 
