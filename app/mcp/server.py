@@ -5,6 +5,7 @@
   DocumentReader、AgenticReadingAgent、ComparisonAgent 与 SkillRegistry；
 - 通过 FastAPI `/mcp` 端点单进程挂载，彻底避免多进程打开同一 Chroma 目录的文件锁冲突；
 - 配套 `scripts/chatsr_mcp_stdio.py` 可作为 stdio 桥接脚本供 Claude Code / Cursor / Codex 使用。
+- 每个工具配独立超时（见 TOOL_TIMEOUTS），Agent 类工具 300s、纯 DB 类 60s，超时返回 isError=True。
 """
 
 from __future__ import annotations
@@ -13,7 +14,10 @@ import json
 import threading
 import time
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from typing import Any
+
+from loguru import logger
 
 from app.core.skill_registry import default_skill_registry
 from app.services.comparison_agent import ComparisonAgent
@@ -22,6 +26,59 @@ from app.services.reading_agent_agentic import AgenticReadingAgent
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_INFO = {"name": "chatsr-mcp", "version": "1.0.0"}
+
+# -------- 每个工具的独立超时（秒） --------
+# - 轻量工具（列清单、读章节、读表格、BibTeX 导出）：60s 足够
+# - 中型工具（混合检索、个人库检索/写入）：120s 足够
+# - Agent 类工具（精读、多文献对比）：300s 足够
+#
+# 注意：线程池超时后工具线程不会被强制终止（Python 做不到），
+# 但外部 Agent 会收到 isError=True 超时响应，不会无限等待。
+_DEFAULT_TIMEOUT = 120
+TOOL_TIMEOUTS: dict[str, float] = {
+    # 轻量：只读元数据或已分块片段
+    "list_papers": 60,
+    "get_paper_outline": 60,
+    "read_paper_section": 60,
+    "read_paper_table": 60,
+    "export_bibtex": 60,
+    "list_personal_docs": 60,
+    # 中型：向量检索 + LLM 可能参与的路由
+    "search_papers": 120,
+    "search_personal_kb": 120,
+    "create_personal_note": 120,
+    # 重型 Agent：多步取证 + LLM 多轮生成
+    "deep_read_paper": 300,
+    "compare_papers": 300,
+}
+
+# 全局工具调用线程池（最多 4 并发，避免 Agent 类工具并发时把 CPU/GPU 占满）
+_TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chatsr-mcp")
+_EXECUTOR_LOCK = threading.Lock()
+
+
+def _get_executor() -> ThreadPoolExecutor:
+    """获取线程池；如果已 shutdown 则自动重建。"""
+    global _TOOL_EXECUTOR
+    with _EXECUTOR_LOCK:
+        try:
+            # 尝试提交一个无操作 task 来探测 executor 是否已 shutdown
+            _TOOL_EXECUTOR.submit(lambda: None).cancel()
+            return _TOOL_EXECUTOR
+        except RuntimeError:
+            _TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chatsr-mcp")
+            return _TOOL_EXECUTOR
+
+
+def shutdown_tool_executor(wait: bool = False) -> None:
+    """应用关闭时优雅关闭工具线程池。
+
+    供 FastAPI lifespan 或测试 fixture 调用。``wait=False`` 时不等待正在执行的工具完成。
+    """
+    global _TOOL_EXECUTOR
+    with _EXECUTOR_LOCK:
+        _TOOL_EXECUTOR.shutdown(wait=wait, cancel_futures=True)
+        logger.info("MCP 工具线程池已关闭")
 
 _TOOLS: list[dict[str, Any]] = [
     {
@@ -266,8 +323,11 @@ class ChatSRMcpServer:
         if method == "tools/call":
             name = str(params.get("name") or "").strip()
             args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+            timeout = TOOL_TIMEOUTS.get(name, _DEFAULT_TIMEOUT)
             try:
-                result_obj = self._call_tool(name, args)
+                # 用线程池执行，future.result(timeout=...) 超时则抛 concurrent.futures.TimeoutError
+                future = _get_executor().submit(self._call_tool, name, args)
+                result_obj = future.result(timeout=timeout)
                 text = (
                     result_obj
                     if isinstance(result_obj, str)
@@ -277,7 +337,26 @@ class ChatSRMcpServer:
                     req_id,
                     {"content": [{"type": "text", "text": text}], "isError": False},
                 )
+            except TimeoutError:
+                logger.warning(f"MCP 工具 {name} 超时（{timeout}s），args={args}")
+                return self._ok(
+                    req_id,
+                    {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": (
+                                    f"Error: 工具 '{name}' 执行超时（{timeout}s）。"
+                                    f"Agent 类工具（deep_read_paper / compare_papers）可能因 LLM 响应慢或 "
+                                    f"文献过多导致超时，请缩小范围后重试。"
+                                ),
+                            }
+                        ],
+                        "isError": True,
+                    },
+                )
             except Exception as exc:  # noqa: BLE001
+                logger.exception(f"MCP 工具 {name} 执行失败: {exc}")
                 return self._ok(
                     req_id,
                     {"content": [{"type": "text", "text": f"Error: {exc}"}], "isError": True},

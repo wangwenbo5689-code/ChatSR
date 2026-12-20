@@ -37,6 +37,7 @@ from app.api.routes import (
     export_router,
     kb_router,
     mcp_router,
+    online_search_router,
     personal_kb_router,
     session_router,
     system_router,
@@ -207,6 +208,12 @@ def create_app(config=None):
             except Exception:
                 pass
             context.model = None
+        # 关闭 MCP 工具线程池
+        try:
+            from app.mcp.server import shutdown_tool_executor
+            shutdown_tool_executor(wait=False)
+        except Exception:
+            pass
         logger.info("应用清理完成")
 
     # --------------------------------------------------------
@@ -277,6 +284,7 @@ def create_app(config=None):
     app.include_router(export_router)
     app.include_router(chat_router)
     app.include_router(mcp_router)
+    app.include_router(online_search_router)
     app.include_router(personal_kb_router)
 
     # --------------------------------------------------------
@@ -314,16 +322,14 @@ def create_app(config=None):
 
     @app.get("/favicon.ico", include_in_schema=False)
     def favicon():
-        icon = frontend_dist / "favicon.ico"
-        if icon.is_file():
-            return FileResponse(str(icon))
+        return Response(status_code=204)
+
+    @app.get("/favicon.png", include_in_schema=False)
+    def favicon_png():
         return Response(status_code=204)
 
     @app.get("/favicon.svg", include_in_schema=False)
     def favicon_svg():
-        icon = frontend_dist / "favicon.svg"
-        if icon.is_file():
-            return FileResponse(str(icon), media_type="image/svg+xml")
         return Response(status_code=204)
 
     return app

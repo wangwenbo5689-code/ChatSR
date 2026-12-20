@@ -28,34 +28,13 @@ import {
 import { fetchCorpusFiles } from "../api/corpus";
 import { fetchDocuments } from "../api/kb";
 import { loadSession, saveSessionScope, createSession } from "../api/sessions";
-import { fetchMcpInfo, type McpServerInfo } from "../api/system";
 import InfoTip from "../components/InfoTip.vue";
 import PageHeader from "../components/PageHeader.vue";
-import { copyToClipboard } from "../lib/clipboard";
 import { loadGenerationLimits, refreshSessions } from "../bootstrap";
 import { navigate, persistSettings, resetScopeToDefault, scopeTags, ui } from "../state";
 import type { SessionScopeMemory } from "../types";
 
 const messageApi = useMessage();
-const mcpInfo = ref<McpServerInfo | null>(null);
-async function copyMcpConfig(mode: "http" | "stdio") {
-  const endpoint = mcpInfo.value?.endpoint || "http://127.0.0.1:8000/mcp";
-  const cfg =
-    mode === "http"
-      ? { mcpServers: { chatsr: { type: "http", url: endpoint } } }
-      : {
-          mcpServers: {
-            chatsr: {
-              command: "python",
-              args: ["scripts/chatsr_mcp_stdio.py"],
-              env: { CHATSR_MCP_URL: endpoint },
-            },
-          },
-        };
-  const ok = await copyToClipboard(JSON.stringify(cfg, null, 2));
-  if (ok) messageApi.success(mode === "http" ? "已复制 Streamable HTTP MCP 配置" : "已复制 Stdio 桥接 MCP 配置");
-  else messageApi.error("复制失败");
-}
 const keyword = ref("");
 const docLoading = ref(false);
 const docMeta = ref<
@@ -378,13 +357,6 @@ watch(
 );
 
 onMounted(async () => {
-  fetchMcpInfo()
-    .then((info) => {
-      mcpInfo.value = info;
-    })
-    .catch(() => {
-      mcpInfo.value = null;
-    });
   if (!ui.docs.length) await reloadDocs();
   else await loadDocMeta();
   if (!ui.limits) await loadGenerationLimits();
@@ -629,32 +601,6 @@ onBeforeUnmount(() => {
             </div>
           </template>
         </NDataTable>
-      </div>
-    </NCard>
-
-    <NCard size="small" class="docs-card">
-      <template #header>
-        <div class="card-head">
-          <AdjustmentsHorizontalIcon class="ow-icon ow-icon-sm" aria-hidden="true" />
-          <span class="card-title">外部 Agent 接入（MCP Server）</span>
-          <NTag size="small" :bordered="false" type="info">
-            {{ mcpInfo?.tools?.length ?? 8 }} 个工具就绪
-          </NTag>
-          <InfoTip text="供 Claude Code / Cursor / Codex 直接检索、精读与对比本地文献库" />
-        </div>
-      </template>
-      <template #header-extra>
-        <div class="toolbar-actions">
-          <NButton size="tiny" secondary @click="copyMcpConfig('http')">复制 HTTP 配置</NButton>
-          <NButton size="tiny" quaternary @click="copyMcpConfig('stdio')">复制 Stdio 桥接配置</NButton>
-        </div>
-      </template>
-      <p class="params-note" style="margin-top: 0">
-        Streamable HTTP 端点：<code>{{ mcpInfo?.endpoint || "http://127.0.0.1:8000/mcp" }}</code>
-        · Stdio 桥接：<code>{{ mcpInfo?.stdio_bridge || "python scripts/chatsr_mcp_stdio.py" }}</code>
-      </p>
-      <div class="tag-cell" style="margin-top: 8px; flex-wrap: wrap; gap: 6px; display: flex">
-        <NTag v-for="t in mcpInfo?.tools || []" :key="t" size="small" :bordered="false">{{ t }}</NTag>
       </div>
     </NCard>
   </div>

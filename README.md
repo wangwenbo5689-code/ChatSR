@@ -1,10 +1,11 @@
 # ChatSR
 
-ChatSR 是一个基于 FastAPI + Vue 3 的本地科研文献与个人知识库智能工作台，支持 Ollama / DeepSeek / OpenAI 兼容 / Anthropic 模型热切换。核心能力包括：
+ChatSR 是一个基于 FastAPI + Vue 3 的本地科研文献与个人知识库智能工作台（支持 Web 端与 Electron Windows 桌面端），支持 Ollama / DeepSeek / OpenAI 兼容 / Anthropic 模型与思考模式热切换。核心能力包括：
 
-- **科研文献库**：Docling 分层解析与学术分块、Chroma + FTS5 + 重排混合检索、证据不足拒答、章节/页码溯源、PDF 原文高亮与选区追问、同步/异步批量上传进度、文献批量本地删除与元数据去重回填。
+- **科研文献库**：Docling 分层解析与学术分块、Chroma + FTS5 + 重排混合检索、证据不足拒答、章节/页码溯源、右侧多标签 PDF 原文预览工作区（文字层可复制 + AI `open_paper` 联动定位）、同步/异步批量上传进度、文献批量本地删除与元数据去重回填。
 - **独立个人知识库**：与文献库完全隔离的 SQLite + FTS5 + 独立 Chroma 向量库，支持 Markdown 标题面包屑分块、代码/表格原子保护、问答一键「存入个人库」与双库联合检索。
-- **科研 Agent 与 CCF-A 技能**：自主精读 Agent、六维多文献对比矩阵、思维与取证轨迹（Trajectory）折叠面板、综述起草 / 顶会审稿 / 学术润色 / 选题挖掘技能。
+- **统一自主研究 Agent 与 CCF-A 技能**：融合常规检索、单篇精读与多篇对比的统一自主研究 Agent（`UnifiedResearchAgent`），自主调度 7 个取证/预览工具并流式作答；配套六维多文献对比矩阵、思维与取证轨迹（Trajectory）折叠面板，以及可在线管理的科研技能（综述起草 / 顶会审稿 / 学术润色 / 选题挖掘）。
+- **模型适配器与思考模式**：借鉴 `deepseek-harness` 的集中式 `LlmAdapterRegistry`，支持多配置档案、远端 `/models` 自动发现、对话级模型切换（含 `deepseek-v4-pro` / `deepseek-flash` / `deepseek-chat`）与深度思考 / 推理强度调节。
 - **学术导出与 MCP 接入**：基于 Pandoc (`pypandoc-binary`) + `python-docx` 的 Markdown / Word（`.docx`，含原生 OMML 可编辑公式与 A4 学术排版）导出；内置 Streamable HTTP & Stdio MCP Server，供 Claude Code / Cursor / Codex 直接检索、精读、对比与写入个人笔记。
 - **课题组多人协作（可选）**：`--auth-enabled` 开启后由首位管理员初始化，成员凭邀请码自助注册；会话、个人知识库、对话附件按账号隔离，文献库全组共享，删文献/改模型/管成员仅管理员可做；`/mcp` 与网页共用登录态，个人库工具只操作当前账号的文档。
 
@@ -42,7 +43,9 @@ ChatSR 是一个基于 FastAPI + Vue 3 的本地科研文献与个人知识库�
   - `chroma_similarity.py`：Chroma 相似度计算
   - `config_loader.py`：读取 `config.ini` 配置文件（带类型转换与路径解析）
   - `llm_settings_store.py`：持久化多条 LLM 配置档案与最后应用快照（`data/settings/llm.json`）
+  - `llm_adapter.py`：集中式 `LlmAdapterRegistry` 适配器注册表（Ollama / DeepSeek / OpenAI 兼容 / Anthropic / 本地 HF）与 `thinking` / `reasoning_effort` 参数透传
   - `llm_factory.py`：统一创建 Ollama / OpenAI 兼容 / Anthropic / 本地 HF 模型
+  - `skill_registry.py`：声明式加载与在线持久化科研技能（`skills/*/SKILL.md`）
 - `app/services`：面向业务流程的服务层
   - `chat_service.py`：聊天服务（含后台历史压缩）
   - `rag_generation_service.py`：RAG 生成服务
@@ -58,11 +61,14 @@ ChatSR 是一个基于 FastAPI + Vue 3 的本地科研文献与个人知识库�
   - `kb_service.py`：科研文献知识库管理（元数据登记、状态校验、一致性扫描/修复、去重回填、删除/重建/导出）
   - `document_metadata.py`：PDF 首屏作者/年份/会议轻量抽取
   - `reading_agent.py`：单篇精读 Agent（真实章节/表格/图片读取、角色判定、结构化笔记）
-  - `comparison_agent.py`：多文献对比 Agent（六维证据抽取、状态矩阵、确定性综合结论）
+  - `comparison_agent.py`：多文献对比 Agent（六维证据抽取、状态矩阵、流式综合结论）
+  - `comparison_agent_agentic.py`：多轮工具循环对比 Agent
+  - `research_agent.py`：统一自主研究 Agent（7 个工具循环取证、多论文均衡配额召回与流式自然作答）
+- `desktop`：Electron Windows 桌面端封装与 `.exe` 打包配置（见 [desktop/README.md](desktop/README.md)）
 - `frontend`：Vue 3 + Vite + Naive UI 前端源码与构建产物
   - `src/api/`：接口封装（chat 的 SSE 解析、sessions、corpus、kb、system）
-  - `src/pages/`：问答、检索配置、LLM API 设置、文献库四个页面
-  - `src/components/`：会话栏（含每会话齿轮入口）、消息气泡（引用/配图/复制）、检索范围 chips
+  - `src/pages/`：问答、文献库、个人知识库、技能管理、检索生成设置、模型 API 设置、成员管理页面
+  - `src/components/`：会话栏（含搜索/归档/批量管理）、消息气泡（引用/配图/轨迹折叠/复制）、右侧多标签 PDF 原文预览工作区（`DocumentPreviewPane.vue`）、检索范围 chips
   - `dist/`：`npm run build` 产物，由 FastAPI 在 `/` 托管
 - `tests`：关键回归测试
   - `test_rag_regressions.py`：RAG 回归、引用去重/净化、图片元数据、会话来源持久化、结构化记忆
@@ -114,17 +120,23 @@ ChatSR 是一个基于 FastAPI + Vue 3 的本地科研文献与个人知识库�
 | `/api/system/llm` | PATCH | 新建或更新一条配置；`apply=true` 时同时热应用，`false` 时仅保存 |
 | `/api/system/llm/profiles/{id}/apply` | POST | 将指定配置档案应用到当前运行时 |
 | `/api/system/llm/profiles/{id}` | DELETE | 删除指定配置档案，不强行切换当前运行时 |
+| `/api/system/llm/models` | GET | 公开模型目录与适配器清单（合并预设与远端 `/models` 自动发现，不含密钥） |
 | `/api/system/llm/test` | POST | 用提交的配置发起一次短请求，测试模型连通性；不保存 |
-| `/api/chat/stream` | POST | SSE 流式问答；`done` 携带 `sources`、`images`、`abstained`、`attachment_mode` |
+| `/api/system/skills` | GET/POST | 获取技能列表 / 在线新增自定义科研技能 |
+| `/api/system/skills/{id}` | PUT/DELETE | 在线更新 / 删除自定义科研技能（即时热生效） |
+| `/api/chat/stream` | POST | SSE 流式问答；支持 `model_name` / `thinking_enabled` / `reasoning_effort` 覆盖，`done` 携带 `sources`、`images`、`abstained`、`trajectory` |
 | `/api/chat/attachments` | POST | 上传对话临时附件（PDF / DOCX / Markdown / TXT），只解析不写入知识库 |
 | `/api/chat/attachments/{attachment_id}` | DELETE | 删除对话临时附件 |
 | `/api/sessions` | GET/POST | 会话列表 / 新建会话 |
 | `/api/sessions/batch-delete` | POST | 批量删除指定会话，`session_ids` 去重后逐条校验 |
+| `/api/sessions/{id}/archive` | PATCH | 归档或取消归档单个会话 |
+| `/api/sessions/batch-archive` | POST | 批量归档或取消归档指定会话 |
 | `/api/sessions/{id}` | GET | 会话详情：消息、每回合来源/图片、结构化 `memory` |
 | `/api/sessions/{id}` | PATCH/DELETE | 重命名 / 删除会话 |
 | `/api/sessions/{id}/turns/{turn_index}` | DELETE | 删除指定整轮问答，并同步清理该轮来源与记忆条目 |
 | `/api/sessions/{id}/scope` | PATCH | 保存该会话的检索范围（文献、标签、年份、收藏） |
 | `/api/corpus/files` | GET | 本地语料目录 |
+| `/api/kb/docs/{doc_hash}/pdf` | GET | 获取原始 PDF 文件流（供右侧 PDF 原文预览工作区渲染与文本复制） |
 | `/api/kb/figures/{doc_hash}/{filename}` | GET | 读取 PDF 内嵌图片（PNG 白名单校验） |
 
 文献库接口见下方「科研文献知识库管理」。个人知识库接口、MCP 工具清单与安全边界见 [docs/mcp-and-personal-kb.md](docs/mcp-and-personal-kb.md)。
@@ -357,8 +369,8 @@ npm run build
 npm run dev
 ```
 
-- **页面拆分**：`#/chat` 问答、`#/settings` 检索配置、`#/llm` LLM API 设置、`#/kb` 文献库；hash 路由，服务端不需要 rewrite 规则；所有页面按浏览器视口满宽铺开，不做居中限宽
-- **问答页**：左侧会话栏（宽 430px，窗口 901–1180px 时 350px；搜索、新建、管理下拉：重命名/删除/清空；标题最多显示 3 行、超长悬停看全文；「检索配置」入口固定在会话栏底部，显示当前已选文献数，点击进入配置页）；每条会话记录右侧悬停出现「齿轮」和「×」：齿轮打开该会话独立的检索配置页，× 点击直接删除该会话（二次确认，回答生成中会提示先停止）；主区是单列对话流；用户与模型两侧的气泡都按 Markdown 渲染（标题、多层列表、表格、代码块、引用块、链接、图片，`html:false` 防注入，表格超出宽度时气泡内横向滚动），回答末尾的「回答引用内容」自动拆成独立的「引用来源」区块（编号 + 文献名 + 章节 + 页码），并提供「复制 Markdown」按钮复制原文；命中文献内嵌图片时，回答最末尾额外展示「相关图片」：原图 + 图注（无图注时回退为「第 N 页配图」），图片随 SSE `done` 事件的 `images` 字段下发、不进入 LLM 上下文；顶部一行检索范围 chips（文档 N 篇 / 标签 / 年份 / 仅收藏）随配置实时联动；输入条固定在底部，Enter 发送、Shift + Enter 换行，流式过程中提供「停止」；输入条左侧提供「上传文件」，支持 PDF / DOCX / Markdown / TXT，上传后进入附件模式：隐藏检索范围、跳过知识库检索，只以该文件内容为背景回答，可随时移除或更换。点击「引用来源」中的任一条，会在右侧抽屉展开该来源的原文段、文献名、章节与页码（只展示命中的引用原文段，不含检索上下文与内部元信息；原文随 SSE `done` 事件的 `sources` 字段下发，按来源去重并与展示编号一一对应，单条最多 4000 字符，超长截断；`sources` 与配图按回合写入会话存储，重新进入或切回该会话后仍可点击展开）
+- **页面拆分**：`#/chat` 问答、`#/kb` 文献库、`#/personal_kb` 个人知识库、`#/skills` 技能管理、`#/settings` 检索生成设置、`#/llm` 模型 API 设置、`#/members` 成员管理；hash 路由，服务端不需要 rewrite 规则。侧边栏主导航保留「发起新对话」「文献库」「个人知识库」，其余设置与管理入口收口在左下角「设置」菜单中；桌面端使用极简顶部标题栏（`ChatSR`、收起侧边栏、后退、前进、会话搜索）并自动隐藏重复的侧边栏顶栏。
+- **问答页**：采用极简无 Logo 对话流与居中单行胶囊输入框（输入多行时平滑自适应增高）。输入框支持切换「智能研究 / 纯模型」模式、选择当前模型与思考模式/推理强度（如 DeepSeek `deepseek-v4-pro` / `deepseek-flash` / `deepseek-chat` 的标准模式与深度思考低/中/高强度）、「+」工具菜单（上传文件、检索范围、切换检索数据源、技能管理等）。会话栏支持搜索、归档切换、管理批量删除，并在已存在空白新对话时点击「发起新对话」直接跳转复用而不重复创建。每条助手回答下方「引用来源」「表格数据来源」「文献配图」「思考轨迹」均默认折叠；点击引用或由 AI 调用 `open_paper` 时，在对话框右侧展开**多标签 PDF 原文预览工作区**（文字层可直接复制文本、支持多篇文献标签切换）。
 - **检索配置页**：左栏为检索范围（标签 / 年份区间 / 仅收藏，标签输入框与年份起止均与标签同一行，卡片右上角「清空筛选 / 筛选」，提示语「只在这些文献上做检索与引用」紧贴标题右侧，点筛选会把命中的文献直接勾选到「参与检索的文档」）与参与检索的文档（标题右侧实时提示当前范围：全库检索 / 未勾选 = 检索全部 / 仅检索勾选 N 篇；表格沿用文献库列结构，只保留「文献 / 文件 / 年份 / 标签」四列并带分页条，首列为勾选框，点击整行即可勾选/取消，选中行高亮），右栏为上传文献（点击选择或拖拽入库，支持 PDF / DOCX）与生成参数（max_length / context_len / temperature，带上下限约束）；窄屏按该顺序堆叠。检索范围按会话独立保存：从会话齿轮进入时只读写该会话的 `memory.scope`，修改后 500ms 防抖自动保存到会话存储，不再写入全局 localStorage；新建会话默认全库检索。生成参数（max_length / context_len / temperature）是全局偏好，保存在 localStorage，不随会话切换。
 - **LLM API 设置页**：`#/llm` 独立页面，左栏为配置表单（配置名称 / 模型类型 / 协议 / Base URL / 模型名 / API Key / 超时 / API 版本）、常用服务预设、测试连接、保存配置与保存并应用；右栏为「已保存的配置」列表，每条独立展示并带编辑 / 应用 / 删除按钮，下方是当前运行状态（模型类型、模型名、协议、Base URL、密钥掩码、超时、当前应用配置、已保存数量与更新时间）。保存配置只落盘，点击「应用」才热切换；API Key 输入框留空表示沿用该配置已保存的密钥。
 - **文献库页**：六项指标（已索引 / 章节 / 片段 / 待索引 / 文件缺失 / 存储占用）、筛选（关键词 / 标签 / 状态 / 排序 / 仅收藏）、分页表格（「操作」列固定在最右）；列表展示文献、文件、作者、期刊/会议、年份、页数、摘要标识、标签、状态、章节/片段数、大小、文件更新时间与元数据更新时间；顶部提供刷新、补齐索引、修复索引（扫描后确认并回显剩余问题）、去重并补元数据（回填元数据并由 LLM 生成/刷新主题标签）、CSV/JSON 导出；点击行在右侧展开详情与元数据编辑（宽 440–620px 自适应，卡片高度与左侧文献列表底部对齐、正文独立滚动条，表头与底部操作常驻），并展示章节结构（节标题 / 页码范围 / 片段数）；可保存、重建索引（使用接口返回的最新 `doc_id` 刷新详情，解析/复用已入库分块分别提示）、删除（可选同时删除源文件）
@@ -388,34 +400,21 @@ npm run dev
 
 ## 测试
 
-运行关键回归测试：
+运行全量回归测试：
 
 ```bash
-# Windows (cmd)
-.venv\Scripts\python.exe -m unittest tests.test_rag_regressions
-.venv\Scripts\python.exe -m unittest tests.test_kb_service
-.venv\Scripts\python.exe -m unittest tests.test_document_title
-.venv\Scripts\python.exe -m unittest tests.test_qa_flow
-.venv\Scripts\python.exe -m unittest tests.test_hierarchical_helpers
-.venv\Scripts\python.exe -m unittest tests.test_rag_helpers
-.venv\Scripts\python.exe -m unittest tests.test_llm_settings
-# macOS / Linux
-.venv/bin/python -m unittest tests.test_rag_regressions
-.venv/bin/python -m unittest tests.test_kb_service
-.venv/bin/python -m unittest tests.test_document_title
-.venv/bin/python -m unittest tests.test_qa_flow
-.venv/bin/python -m unittest tests.test_hierarchical_helpers
-.venv/bin/python -m unittest tests.test_rag_helpers
-.venv/bin/python -m unittest tests.test_llm_settings
+# 后端全量测试（460 项）
+.\.venv\Scripts\python.exe -m pytest -q
+
+# 前端单元测试、类型检查与构建（36 项）
+cd frontend
+npx vitest run
+npx vue-tsc --noEmit --noUnusedLocals --noUnusedParameters
+npm run build
 ```
 
-当前全量回归 246 项通过（截至本次更新），覆盖：
-
-- 会话存储：每回合 `sources/images` 落盘、重载后恢复、结构化 `memory`、同问题结论合并与未决问题清理、记忆块剔除引用台账/失败原因、检索范围单独保存且不新增回合、压缩后元数据按问答对重新对齐、删除首/中/末轮后 `history` 与 `meta.turns` 仍对齐并清理对应记忆、删除单轮 REST 接口、批量删除选中会话；
-- LLM 设置：多条配置独立保存/编辑/应用/删除、API Key 掩码不泄露明文、URL/协议/超时校验、留空沿用档案密钥、应用后同步替换 `llm/chains/query_expander.chains`；
-- 引用链路：来源去重、原文段净化（去除内部元信息与上下文）、`MAX_SOURCE_DETAIL_CHARS=4000` 截断；
-- 图片链路：Docling 图片过滤、按页挂载、`/api/kb/figures` 白名单路由、SSE `images` 下发；
-- 检索与问答：分层检索辅助、查询扩展、历史压缩、`resolve_intent → validate_document_scope → select_strategy → expand → retrieve → grade` 编排图的正常/定向重检/拒答/回退、策略注册表与证据契约、检索范围过滤与 SSE 拒答透传；
-- 对话附件：Markdown / TXT / DOCX（段落+表格）/ PDF 解析、字符分块与预算选择、附件引用构造、删除落盘记录，以及附件模式短路知识库检索；
-- 文献库：元数据登记、状态校验、删除/重建/导出；Docling 首页标题优先、PDF / DOCX 首屏标题兜底、全大写标题规范化与作者行截断，并将真实标题写入 `paper / section / element` 三层向量 metadata；
-- 文献库维护：索引一致性扫描与修复（待索引、半残索引、哈希变化、源文件缺失、孤立向量）、重复标题合并与元数据回填、PDF 首屏作者/年份/会议抽取、LLM 主题标签生成与元数据变化刷新、人工标签保护、列表维护接口契约。
+覆盖：
+- 会话存储与归档：每回合 `sources/images` 落盘、重载恢复、结构化 `memory`、归档与批量归档、空白新对话复用、单轮删除与批量删除；
+- 模型适配器与设置：5 类内置适配器（`ollama / anthropic / deepseek / openai / local_hf`）、远端 `/models` 自动发现与缓存、`thinking` / `reasoning_effort` 参数透传、API Key 掩码脱敏与热替换；
+- 统一自主研究、精读与对比：`UnifiedResearchAgent` 7 工具循环与多论文均衡召回、单篇代词追问防误路由、致命 LLM 错误快速中止、跨文献配图过滤；
+- 检索、附件与文献库：分层检索、查询扩展、LangGraph 编排与拒答、PDF/DOCX/MD/TXT 附件、个人知识库隔离检索、MCP 服务端工具与多人协作鉴权。

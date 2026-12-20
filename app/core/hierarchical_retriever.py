@@ -18,6 +18,7 @@ from app.core.collection_retriever import (
     ElementRetriever,
     PaperRetriever,
 )
+from app.core.db_utils import ChromaWriteGuard
 from app.core.hierarchical_payload_builder import build_hierarchical_document_payloads
 from app.core.hierarchical_types import FusedResult
 from app.core.hybrid_retriever import RECOMMENDED_CONFIG, HybridRetriever
@@ -100,19 +101,20 @@ class HierarchicalChromaRetriever:
         )
 
     def _replace_collection_contents(self, collection, data: dict[str, Any]):
-        existing = collection.get()
-        existing_ids = self._normalize_collection_values(existing.get("ids")) if existing else []
-        if existing_ids:
-            collection.delete(ids=existing_ids)
-        ids = self._normalize_collection_values(data.get("ids"))
-        docs = self._normalize_collection_values(data.get("documents"))
-        metas = self._normalize_collection_values(data.get("metadatas"))
-        embeddings = self._normalize_collection_values(data.get("embeddings"))
-        if ids:
-            resolved_embeddings = embeddings if embeddings else None
-            collection.upsert(
-                ids=ids, documents=docs, metadatas=metas, embeddings=resolved_embeddings
-            )
+        with ChromaWriteGuard():
+            existing = collection.get()
+            existing_ids = self._normalize_collection_values(existing.get("ids")) if existing else []
+            if existing_ids:
+                collection.delete(ids=existing_ids)
+            ids = self._normalize_collection_values(data.get("ids"))
+            docs = self._normalize_collection_values(data.get("documents"))
+            metas = self._normalize_collection_values(data.get("metadatas"))
+            embeddings = self._normalize_collection_values(data.get("embeddings"))
+            if ids:
+                resolved_embeddings = embeddings if embeddings else None
+                collection.upsert(
+                    ids=ids, documents=docs, metadatas=metas, embeddings=resolved_embeddings
+                )
 
     def build_element_metadata_index(self) -> dict[str, dict[str, Any]]:
         results = self.retriever.element_collection.get(include=["metadatas"])
@@ -217,15 +219,16 @@ class HierarchicalChromaRetriever:
             raise ValueError("doc_hash 不能为空")
 
         deleted: dict[str, int] = {}
-        for level, collection in self._iter_named_collections():
-            existing = collection.get(
-                where={"doc_hash": resolved_hash},
-                include=["metadatas"],
-            )
-            ids = self._normalize_collection_values(existing.get("ids")) if existing else []
-            if ids:
-                collection.delete(ids=[str(record_id) for record_id in ids])
-            deleted[level] = len(ids)
+        with ChromaWriteGuard():
+            for level, collection in self._iter_named_collections():
+                existing = collection.get(
+                    where={"doc_hash": resolved_hash},
+                    include=["metadatas"],
+                )
+                ids = self._normalize_collection_values(existing.get("ids")) if existing else []
+                if ids:
+                    collection.delete(ids=[str(record_id) for record_id in ids])
+                deleted[level] = len(ids)
         self.refresh_indexes() if not self.retriever.delete_sparse_doc(resolved_hash) else None
         return deleted
 
@@ -311,13 +314,15 @@ class HierarchicalChromaRetriever:
         self.retriever = self._create_retriever()
         self.langchain_embeddings = self.retriever.langchain_embeddings
 
-    def index_document(self, doc_hash: str, doc_file: str, chunk_items):
+    def index_document(self, doc_hash: str, doc_file: str, chunk_items, llm: Any = None):
         """索引文档到三级 ChromaDB collection。
 
         Args:
             doc_hash: 文档哈希
             doc_file: 文档文件路径
             chunk_items: 分块列表，支持 List[Dict] 或 List[Document]
+            llm: 可选的生成模型；传入时会在索引阶段为每个章节 AI 判角色并固化到 metadata。
+                 模型不可用时传 None，章节角色留给运行时 DocumentReader 走规则链兜底。
         """
         # 统一转换为 dict 格式（兼容 LangChain Document 和原始 dict）
         normalized_chunks = []
@@ -331,8 +336,24 @@ class HierarchicalChromaRetriever:
                 )
             elif isinstance(item, dict):
                 normalized_chunks.append(item)
+        # -------- AI 章节角色标注（可选） --------
+        role_annotator = None
+        if llm is not None:
+            try:
+                from app.core.section_role_annotator import annotate_section_roles
+
+                def role_annotator_fn(metas, title):
+                    return annotate_section_roles(llm, metas, title)
+
+                role_annotator = role_annotator_fn
+            except Exception:
+                role_annotator = None
+
         payloads = build_hierarchical_document_payloads(
-            doc_hash=doc_hash, doc_file=doc_file, chunk_items=normalized_chunks
+            doc_hash=doc_hash,
+            doc_file=doc_file,
+            chunk_items=normalized_chunks,
+            section_role_annotator=role_annotator,
         )
         for level in ("paper", "element"):
             level_payload = payloads[level]

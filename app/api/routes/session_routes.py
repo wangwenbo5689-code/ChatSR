@@ -22,6 +22,15 @@ class BatchDeleteSessionsRequest(BaseModel):
     session_ids: list[str] = Field(default_factory=list)
 
 
+class ArchiveSessionRequest(BaseModel):
+    archived: bool = True
+
+
+class BatchArchiveSessionsRequest(BaseModel):
+    session_ids: list[str] = Field(default_factory=list)
+    archived: bool = True
+
+
 def _run_session_action(action, error_detail: str):
     return run_action(
         action,
@@ -48,11 +57,23 @@ def _require_owned_session(context, session_id: str, user_id: str) -> dict:
 
 
 @router.get("/api/sessions")
-def get_sessions(request: Request, user: AuthUser = Depends(get_current_user)):
+def get_sessions(
+    request: Request,
+    archived: str = "false",
+    user: AuthUser = Depends(get_current_user),
+):
     context = get_app_context(request)
     with context.session_lock:
-        items = context.session_store.list_session_summaries(user_id=user.user_id)
-    return {"sessions": items}
+        try:
+            items = context.session_store.list_session_summaries(
+                user_id=user.user_id,
+                archived=archived,
+            )
+        except TypeError:
+            items = context.session_store.list_session_summaries(user_id=user.user_id)
+        count_fn = getattr(context.session_store, "count_archived_sessions", None)
+        archived_count = count_fn(user_id=user.user_id) if callable(count_fn) else 0
+    return {"sessions": items, "archived_count": archived_count}
 
 
 @router.get("/api/sessions/{session_id}")
@@ -104,6 +125,60 @@ def batch_delete_sessions(
         "ok": True,
         "deleted_count": len(deleted),
         "deleted_ids": deleted,
+    }
+
+
+@router.patch("/api/sessions/{session_id}/archive")
+def archive_session(
+    request: Request,
+    session_id: str,
+    payload: ArchiveSessionRequest,
+    user: AuthUser = Depends(get_current_user),
+):
+    context = get_app_context(request)
+    session_id = _validate_session_id(context, session_id)
+    with context.session_lock:
+        _require_owned_session(context, session_id, user.user_id)
+        _run_session_action(
+            lambda: context.session_store.set_session_archived(
+                context.sessions,
+                session_id,
+                bool(payload.archived),
+            ),
+            "更新会话归档状态失败",
+        )
+    return {"ok": True, "id": session_id, "archived": bool(payload.archived)}
+
+
+@router.post("/api/sessions/batch-archive")
+def batch_archive_sessions(
+    request: Request,
+    payload: BatchArchiveSessionsRequest,
+    user: AuthUser = Depends(get_current_user),
+):
+    context = get_app_context(request)
+    session_ids = list(dict.fromkeys(payload.session_ids))
+    if not session_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一个会话")
+    for session_id in session_ids:
+        _validate_session_id(context, session_id)
+    with context.session_lock:
+        owned_ids = [
+            sid
+            for sid in session_ids
+            if sid in context.sessions
+            and context.session_store.is_owned_by(context.sessions[sid], user.user_id)
+        ]
+        updated = context.session_store.set_sessions_archived(
+            context.sessions,
+            owned_ids,
+            bool(payload.archived),
+        )
+    return {
+        "ok": True,
+        "archived": bool(payload.archived),
+        "updated_count": len(updated),
+        "updated_ids": updated,
     }
 
 

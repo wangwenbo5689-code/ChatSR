@@ -44,7 +44,7 @@ export async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> 
 
 export async function sendJson<T>(
   url: string,
-  method: "POST" | "PATCH" | "DELETE",
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
   payload?: unknown,
 ): Promise<T> {
   const response = await fetch(url, {

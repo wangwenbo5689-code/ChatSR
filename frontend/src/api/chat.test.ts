@@ -7,6 +7,7 @@ function recorder() {
     onStart: (event) => calls.push(["start", event]),
     onProgress: (text) => calls.push(["progress", text]),
     onComparison: (matrix) => calls.push(["comparison", matrix]),
+    onUiAction: (event) => calls.push(["ui_action", event]),
     onDelta: (text) => calls.push(["delta", text]),
     onDone: (event) => calls.push(["done", event]),
     onError: (text) => calls.push(["error", text]),
@@ -29,6 +30,23 @@ describe("dispatchFrame", () => {
     dispatchFrame('data: {"type":"error"}', handlers);
     expect(calls.map(([kind]) => kind)).toEqual(["start", "delta", "done", "error"]);
     expect(calls[3]).toEqual(["error", "问答失败"]);
+  });
+
+  it("routes ui_action frames to open paper tabs in real time", () => {
+    const { calls, handlers } = recorder();
+    dispatchFrame(
+      'data: {"type":"ui_action","action":"open_paper","payload":{"doc_hash":"abc","doc_title":"ReAct","page":4}}',
+      handlers,
+    );
+    expect(calls).toEqual([
+      [
+        "ui_action",
+        {
+          action: "open_paper",
+          payload: { doc_hash: "abc", doc_title: "ReAct", page: 4 },
+        },
+      ],
+    ]);
   });
 
   it("ignores frames that are not JSON data lines", () => {
@@ -98,9 +116,17 @@ describe("buildChatForm", () => {
       kbRetrievalEnabled: true,
       compareMode: true,
       comparisonAspects: ["method", "result"],
+      modelProfileId: "profile-claude",
+      modelName: "deepseek-flash",
+      thinkingEnabled: true,
+      reasoningEffort: "high",
     });
     expect(form.get("compare_mode")).toBe("true");
     expect(form.get("comparison_aspects_json")).toBe(JSON.stringify(["method", "result"]));
+    expect(form.get("model_profile_id")).toBe("profile-claude");
+    expect(form.get("model_name")).toBe("deepseek-flash");
+    expect(form.get("thinking_enabled")).toBe("true");
+    expect(form.get("reasoning_effort")).toBe("high");
   });
 });
 

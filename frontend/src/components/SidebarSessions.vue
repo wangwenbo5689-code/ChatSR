@@ -6,6 +6,8 @@ import SessionRail from "./SessionRail.vue";
 import { exportSessionFile } from "../api/export";
 import { refreshSessions } from "../bootstrap";
 import {
+  archiveSession,
+  batchArchiveSessions,
   batchDeleteSessions,
   clearAllSessions,
   createSession,
@@ -16,6 +18,7 @@ import {
 import { clearAllComposerDrafts, dropComposerDraft } from "../lib/drafts";
 import {
   applySessionMemory,
+  findReusableNewSession,
   isCurrentSessionEmpty,
   isNewChatDisabled,
   navigate,
@@ -26,6 +29,11 @@ import type { SessionItem } from "../types";
 
 defineProps<{
   compact?: boolean;
+  searchOpen?: boolean;
+}>();
+
+const emit = defineEmits<{
+  (e: "close-search"): void;
 }>();
 
 const messageApi = useMessage();
@@ -40,6 +48,11 @@ const newChatDisabled = computed(() => isNewChatDisabled());
 
 async function ensureSession(): Promise<string> {
   if (ui.currentSessionId) return ui.currentSessionId;
+  const reusable = findReusableNewSession();
+  if (reusable) {
+    ui.currentSessionId = reusable.id;
+    return reusable.id;
+  }
   const id = await createSession();
   ui.currentSessionId = id;
   await refreshSessions();
@@ -66,18 +79,27 @@ async function openSession(id: string) {
 
 async function newSession(navigateToChat = true) {
   if (ui.streaming) return;
+  ui.mobileSidebarOpen = false;
+  sessionManaging.value = false;
+  selectedSessionIds.value = [];
+  if (ui.showingArchivedSessions) {
+    ui.showingArchivedSessions = false;
+    await refreshSessions();
+  }
   if (isCurrentSessionEmpty()) {
-    ui.mobileSidebarOpen = false;
-    sessionManaging.value = false;
-    selectedSessionIds.value = [];
     if (navigateToChat && ui.page !== "chat") {
       navigate("chat");
     }
     return;
   }
-  ui.mobileSidebarOpen = false;
-  sessionManaging.value = false;
-  selectedSessionIds.value = [];
+  const existingNew = findReusableNewSession();
+  if (existingNew) {
+    if (navigateToChat && ui.page !== "chat") {
+      navigate("chat");
+    }
+    await openSession(existingNew.id);
+    return;
+  }
   if (navigateToChat && ui.page !== "chat") {
     navigate("chat");
   }
@@ -239,6 +261,79 @@ async function exportSession(session: SessionItem, format: "md" | "docx") {
   }
 }
 
+async function switchAwayFromCurrentSession() {
+  if (ui.sessions.length) {
+    const nextId = ui.sessions[0].id;
+    ui.currentSessionId = nextId;
+    try {
+      const payload = await loadSession(nextId);
+      ui.messages = payload.messages;
+      applySessionMemory(payload.memory);
+    } catch {
+      ui.messages = [];
+    }
+    return;
+  }
+  ui.currentSessionId = "";
+  ui.settingsSessionId = "";
+  ui.messages = [];
+  resetScopeToDefault();
+  await ensureSession();
+}
+
+async function toggleArchivedView() {
+  if (ui.streaming) return;
+  ui.showingArchivedSessions = !ui.showingArchivedSessions;
+  sessionManaging.value = false;
+  selectedSessionIds.value = [];
+  await refreshSessions();
+}
+
+async function handleArchive(session: SessionItem, archived: boolean) {
+  if (archived && ui.streaming && session.id === ui.currentSessionId) {
+    messageApi.warning("回答生成中，请先停止当前回答再归档");
+    return;
+  }
+  try {
+    await archiveSession(session.id, archived);
+    await refreshSessions();
+    if (archived && ui.currentSessionId === session.id) {
+      await switchAwayFromCurrentSession();
+    } else if (!archived && ui.showingArchivedSessions && ui.sessions.length === 0) {
+      ui.showingArchivedSessions = false;
+      await refreshSessions();
+    }
+    messageApi.success(archived ? "会话已归档" : "已取消归档");
+  } catch {
+    messageApi.error(archived ? "归档失败" : "取消归档失败");
+  }
+}
+
+async function handleBatchArchive(ids: string[], archived: boolean) {
+  if (!ids.length) return;
+  if (archived && ui.streaming && ids.includes(ui.currentSessionId)) {
+    messageApi.warning("当前会话正在生成回答，请先停止当前回答再归档");
+    return;
+  }
+  try {
+    const result = await batchArchiveSessions(ids, archived);
+    const updatedIds = result.updated_ids ?? [];
+    sessionManaging.value = false;
+    selectedSessionIds.value = [];
+    await refreshSessions();
+    if (archived && updatedIds.includes(ui.currentSessionId)) {
+      await switchAwayFromCurrentSession();
+    } else if (!archived && ui.showingArchivedSessions && ui.sessions.length === 0) {
+      ui.showingArchivedSessions = false;
+      await refreshSessions();
+    }
+    const count = result.updated_count ?? updatedIds.length;
+    messageApi.success(archived ? `已归档 ${count} 个会话` : `已取消归档 ${count} 个会话`);
+  } catch {
+    messageApi.error(archived ? "批量归档失败" : "批量取消归档失败");
+  }
+}
+
 watch(
   () => ui.newChatSignal,
   () => {
@@ -284,17 +379,24 @@ onMounted(async () => {
     :managing="sessionManaging"
     :selected-session-ids="selectedSessionIds"
     :compact="compact"
+    :search-open="searchOpen"
     :new-chat-disabled="newChatDisabled"
+    :showing-archived="ui.showingArchivedSessions"
+    :archived-count="ui.archivedSessionCount"
+    @close-search="emit('close-search')"
     @select="openSession"
     @create="newSession(true)"
     @rename="openRename"
     @remove="confirmRemove"
+    @archive="handleArchive"
     @clear-all="confirmClearAll"
     @config="configureSession"
     @settings="openCurrentSettings"
     @toggle-manage="toggleSessionManage"
     @toggle-select="toggleSessionSelect"
     @batch-remove="confirmBatchRemove"
+    @batch-archive="handleBatchArchive"
+    @toggle-archived-view="toggleArchivedView"
     @export-session="exportSession"
   />
 

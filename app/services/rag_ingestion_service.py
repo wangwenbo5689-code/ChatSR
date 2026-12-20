@@ -14,6 +14,7 @@ class RagIngestionService:
 
         document_service = self.rag._document_service
         index_service = self.rag._index_service
+        llm = getattr(self.rag, "llm", None)
 
         indexed_any = False
         for doc_file in files:
@@ -27,6 +28,7 @@ class RagIngestionService:
                 doc_hash=doc_hash,
                 doc_file=doc_file,
                 chunk_items=chunk_items,
+                llm=llm,
             )
             indexed_any = True
 

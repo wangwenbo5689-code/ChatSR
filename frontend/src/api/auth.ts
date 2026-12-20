@@ -63,6 +63,13 @@ export function logoutSession(): Promise<{ ok: boolean }> {
   return sendJson<{ ok: boolean }>("/api/auth/logout", "POST", {});
 }
 
+export function changePassword(payload: {
+  old_password: string;
+  new_password: string;
+}): Promise<{ ok: boolean }> {
+  return sendJson<{ ok: boolean }>("/api/auth/change-password", "POST", payload);
+}
+
 export function fetchMembers(): Promise<AdminUsersListResponse> {
   return getJson<AdminUsersListResponse>("/api/auth/users");
 }

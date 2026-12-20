@@ -98,7 +98,7 @@ class _FakeRetriever:
             }
         ]
 
-    def index_document(self, doc_hash, doc_file, chunk_items):
+    def index_document(self, doc_hash, doc_file, chunk_items, llm=None):
         self.indexed.append(
             {"doc_hash": doc_hash, "doc_file": doc_file, "chunks": len(list(chunk_items))}
         )

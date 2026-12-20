@@ -1,7 +1,7 @@
-/* 共享 Markdown / KaTeX 正文排版（Gemini 风格宽舒阅读排版） */
+/* 共享 Markdown / KaTeX 正文排版（Google Gemini 16px 黄金阅读排版） */
 .md-body {
-  font-size: 17px;
-  line-height: 1.88;
+  font-size: 16px;
+  line-height: 1.75;
   color: var(--chatsr-text);
   overflow-wrap: anywhere;
 }
@@ -43,7 +43,7 @@
 }
 
 .md-body p {
-  margin: 0 0 1.05em;
+  margin: 0 0 0.85em;
 }
 
 .md-body p:last-child {
@@ -56,10 +56,10 @@
 .md-body h4,
 .md-body h5,
 .md-body h6 {
-  margin: 1.35em 0 0.6em;
+  margin: 1.25em 0 0.5em;
   font-family: var(--chatsr-font-display);
-  font-weight: 600;
-  line-height: 1.4;
+  font-weight: 500;
+  line-height: 1.38;
   letter-spacing: -0.01em;
   color: var(--chatsr-text);
 }
@@ -71,23 +71,21 @@
 }
 
 .md-body h1 {
-  font-size: 24px;
+  font-size: 22px;
 }
 
 .md-body h2 {
-  font-size: 21px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--chatsr-line-soft);
+  font-size: 19px;
 }
 
 .md-body h3 {
-  font-size: 18.5px;
+  font-size: 16.5px;
 }
 
 .md-body h4,
 .md-body h5,
 .md-body h6 {
-  font-size: 17px;
+  font-size: 15.5px;
 }
 
 .md-body strong {
@@ -101,12 +99,12 @@
 
 .md-body ul,
 .md-body ol {
-  margin: 0.4em 0 0.9em;
-  padding-left: 1.55em;
+  margin: 0.35em 0 0.75em;
+  padding-left: 1.5em;
 }
 
 .md-body li {
-  margin-bottom: 0.45em;
+  margin-bottom: 0.35em;
 }
 
 .md-body li > p {

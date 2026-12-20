@@ -400,6 +400,7 @@ class DocumentReader:
             "page_end": page_end,
             "chunk_count": _as_int(meta.get("chunk_count")),
             "is_noise_section": bool(meta.get("is_noise_section")),
+            "section_role": str(meta.get("section_role") or "").strip(),
             "paper_title": str(meta.get("paper_title") or meta.get("title") or "").strip(),
             "text": text,
             "raw_text": raw_text,
@@ -547,7 +548,11 @@ class DocumentReader:
         return group_roles
 
     def section_role(self, section: dict[str, Any]) -> str:
-        """判定章节角色；子章节优先继承父章节，其次继承同编号一级章节角色。"""
+        """判定章节角色；子章节优先继承父章节，其次继承同编号一级章节角色。
+
+        优先读取索引时 AI 标注的 section_role metadata（如果存在且有效），
+        没有才走规则链（_explicit_role → parent_id 继承 → 组投票）。
+        """
         if not section:
             return "other"
         section_id = section.get("section_id") or f"_anon_{id(section)}"
@@ -558,6 +563,13 @@ class DocumentReader:
             return "other"
         self._role_visiting.add(section_id)
         try:
+            # 优先读 metadata 里的 AI 标注角色（已固化到索引中）
+            ai_role = str(section.get("section_role") or "").strip().lower()
+            if ai_role and ai_role != "other":
+                # 允许 AI 标注覆盖；noise/title/abstract 这些 AI 标注也信任
+                self._role_cache[section_id] = ai_role
+                return ai_role
+
             role = self._explicit_role(section)
             parent_id = section.get("parent_id")
             if role == "other" and parent_id:

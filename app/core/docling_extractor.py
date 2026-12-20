@@ -174,9 +174,7 @@ def pdf_needs_ocr(
     avg_chars = sum(page_char_counts) / len(page_char_counts)
     sparse_pages = sum(1 for count in page_char_counts if count < 30)
     # 绝大多数页面具备原生文本层且平均密度足够 -> 跳过 OCR
-    if avg_chars >= min_avg_chars_per_page and sparse_pages * 2 < len(page_char_counts):
-        return False
-    return True
+    return not (avg_chars >= min_avg_chars_per_page and sparse_pages * 2 < len(page_char_counts))
 
 
 def load_docling_components():

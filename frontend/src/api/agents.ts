@@ -159,7 +159,7 @@ export interface ComparisonResult {
   conflict_cells: { aspect: string; doc_hash: string; title: string }[];
   conflict_aspects: (ComparisonRow["conflict"] & { aspect?: string; label?: string })[];
   synthesis_markdown: string;
-  synthesis_mode?: "llm" | "extractive";
+  synthesis_mode?: "agentic" | "llm" | "extractive";
   cached?: boolean;
   status: "complete" | "partial" | "insufficient";
 }
@@ -196,7 +196,7 @@ export interface ComparisonStreamHandlers {
   onMatrix?: (result: ComparisonResult) => void;
   onDelta?: (content: string) => void;
   onDone?: (payload: {
-    synthesis_mode: "llm" | "extractive";
+    synthesis_mode: "agentic" | "llm" | "extractive";
     synthesis_markdown: string;
     cached?: boolean;
   }) => void;
@@ -249,8 +249,9 @@ export async function streamComparisonAgent(
     } else if (type === "delta" && typeof parsed.content === "string") {
       handlers.onDelta?.(parsed.content);
     } else if (type === "done") {
+      const mode = parsed.synthesis_mode as "agentic" | "llm" | "extractive";
       handlers.onDone?.({
-        synthesis_mode: parsed.synthesis_mode === "llm" ? "llm" : "extractive",
+        synthesis_mode: mode === "agentic" || mode === "llm" ? mode : "extractive",
         synthesis_markdown: String(parsed.synthesis_markdown || ""),
         cached: Boolean(parsed.cached),
       });

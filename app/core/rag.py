@@ -50,6 +50,14 @@ from app.services.rag_retrieval_service import RagRetrievalService
 
 
 class Rag:
+    @classmethod
+    def from_config(cls, config: RagConfig) -> "Rag":
+        """从结构化 RagConfig 创建 Rag 实例（推荐入口，保留 Rag(**kwargs) 兼容）。
+
+        RagConfig 可通过 ``RagConfig.from_kwargs(flat_dict)`` 从旧格式反向构建。
+        """
+        return cls(**config.to_init_kwargs())
+
     def __init__(
         self,
         generate_model_type: str = DEFAULT_GENERATE_MODEL_TYPE,

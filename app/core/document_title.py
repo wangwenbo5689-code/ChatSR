@@ -142,9 +142,7 @@ def _smart_title(title: str) -> str:
         parts = core.split("-")
         rendered_parts: list[str] = []
         for part in parts:
-            if not part:
-                rendered_parts.append(part)
-            elif part in SMALL_WORDS and index not in (0, len(words) - 1):
+            if not part or (part in SMALL_WORDS and index not in (0, len(words) - 1)):
                 rendered_parts.append(part)
             else:
                 rendered_parts.append(part[:1].upper() + part[1:])

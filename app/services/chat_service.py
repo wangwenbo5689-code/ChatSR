@@ -9,6 +9,7 @@ from fastapi import BackgroundTasks
 from loguru import logger
 
 from app.core.followup_suggestions import build_followup_suggestions
+from app.core.llm_factory import is_fatal_llm_error
 from app.core.mode_registry import default_mode_registry
 from app.core.session_memory import (
     build_scope_reference_hint,
@@ -27,6 +28,39 @@ from app.services.reading_chat import (
     build_reading_trajectory,
     chunk_markdown,
 )
+
+
+def _filter_reference_images(
+    reference_images: list[dict[str, Any]],
+    reference_sources: list[dict[str, Any]],
+    *,
+    abstained: bool,
+) -> list[dict[str, Any]]:
+    if abstained:
+        return []
+    if not reference_images or not reference_sources:
+        return list(reference_images)
+    allowed_hashes = {
+        str(s.get("doc_hash") or "").strip().lower()
+        for s in reference_sources
+        if isinstance(s, dict) and s.get("doc_hash")
+    }
+    allowed_titles = {
+        str(s.get("doc_title") or "").strip().lower()
+        for s in reference_sources
+        if isinstance(s, dict) and s.get("doc_title")
+    }
+    if not allowed_hashes and not allowed_titles:
+        return list(reference_images)
+    filtered: list[dict[str, Any]] = []
+    for img in reference_images:
+        if not isinstance(img, dict):
+            continue
+        url = str(img.get("url") or "").lower()
+        title = str(img.get("doc_title") or "").strip().lower()
+        if (title and title in allowed_titles) or any(h and h in url for h in allowed_hashes):
+            filtered.append(img)
+    return filtered
 
 
 class ChatService:
@@ -69,6 +103,8 @@ class ChatService:
         intent: str,
         retrieval_mode: str | None = None,
         mode_id: str | None = None,
+        deep_mode: bool = False,
+        routing_decision: dict[str, Any] | None = None,
         skill_id: str | None = None,
     ) -> str:
         payload: dict[str, Any] = {"type": "start", "query_id": query_id, "intent": intent}
@@ -79,6 +115,34 @@ class ChatService:
         if skill_id:
             payload["skill_id"] = skill_id
         return cls._sse(payload)
+
+    def _is_fatal_llm_failure(self, exc: Exception) -> bool:
+        return (
+            self._is_auth_error(exc)
+            or is_fatal_llm_error(exc)
+            or "LLM_FATAL:" in str(exc)
+        )
+
+    def _emit_classified_error(
+        self,
+        exc: Exception,
+        *,
+        session_id: str,
+        query_id: str,
+        intent: str,
+        mode_id: str | None,
+        emit_start: bool = True,
+    ):
+        error_msg, error_code = self._classify_error(exc)
+        yield from self._emit_error(
+            session_id=session_id,
+            query_id=query_id,
+            intent=intent,
+            mode_id=mode_id,
+            error_code=error_code,
+            error_msg=error_msg,
+            emit_start=emit_start,
+        )
 
     def _emit_error(
         self,
@@ -131,6 +195,8 @@ class ChatService:
         comparison: dict[str, Any] | None = None,
         trajectory: list[dict[str, Any]] | None = None,
         mode_id: str | None = None,
+        deep_mode: bool = False,
+        routing_decision: dict[str, Any] | None = None,
         skill_id: str | None = None,
         refresh_live_memory: bool = False,
         schedule_compress: bool = True,
@@ -201,7 +267,10 @@ class ChatService:
         kb_retrieval_enabled: bool = True,
         reading_target=None,
         comparison_target=None,
+        research_target=None,
         mode_id: str | None = None,
+        deep_mode: bool = False,
+        routing_decision: dict[str, Any] | None = None,
         skill_id: str | None = None,
         kb_source: str = "literature",
         personal_kb_service=None,
@@ -267,6 +336,7 @@ class ChatService:
                 comparison_target=comparison_target,
                 effective_mode_id=effective_mode_id,
                 active_skill_id=active_skill_id,
+                routing_decision=routing_decision,
                 state=comp_state,
             )
             if comp_state["ok"]:
@@ -290,9 +360,37 @@ class ChatService:
                 reading_target=reading_target,
                 effective_mode_id=effective_mode_id,
                 active_skill_id=active_skill_id,
+                routing_decision=routing_decision,
                 state=reading_state,
             )
             if reading_state["ok"]:
+                return
+            effective_mode_id = "kb_qa" if kb_enabled else "direct"
+            intent = "unknown"
+            retrieval_mode = "kb" if kb_enabled else "direct"
+
+        if effective_mode_id == "research" and research_target and kb_enabled and not attachment:
+            research_state = {"ok": False}
+            yield from self._stream_research(
+                model=model,
+                sessions=sessions,
+                session_lock=session_lock,
+                background_tasks=background_tasks,
+                session_id=session_id,
+                query_id=query_id,
+                message=message,
+                summary_snapshot=summary_snapshot,
+                memory_snapshot=memory_snapshot,
+                memory_block=memory_block,
+                scope=scope,
+                research_target=research_target,
+                effective_mode_id=effective_mode_id,
+                skill_prompt=skill_prompt,
+                active_skill_id=active_skill_id,
+                session_rlock=session_rlock,
+                state=research_state,
+            )
+            if research_state["ok"]:
                 return
             effective_mode_id = "kb_qa" if kb_enabled else "direct"
             intent = "unknown"
@@ -372,6 +470,8 @@ class ChatService:
             effective_mode_id=effective_mode_id,
             retrieval_mode=retrieval_mode,
             intent=intent,
+            deep_mode=deep_mode,
+            routing_decision=routing_decision,
             skill_prompt=skill_prompt,
             active_skill_id=active_skill_id,
             personal_hits=personal_hits,
@@ -423,6 +523,7 @@ class ChatService:
         comparison_target: Any,
         effective_mode_id: str,
         active_skill_id: str | None,
+        routing_decision: dict[str, Any] | None = None,
         state: dict[str, bool],
     ):
         """流式执行多文献横向对比；成功时将 state['ok'] 置为 True。"""
@@ -455,6 +556,20 @@ class ChatService:
                         skill_id=active_skill_id,
                     )
                     yield self._sse({"type": "comparison", "data": comparison_matrix})
+                elif ev_type == "agentic_result" and isinstance(event.get("data"), dict):
+                    # AgenticComparisonAgent 的完整分析结果
+                    agentic_data = event["data"]
+                    analysis_md = str(agentic_data.get("analysis_markdown") or "").strip()
+                    if analysis_md:
+                        for piece in chunk_markdown(analysis_md):
+                            assistant_full += piece
+                            yield self._sse({"type": "delta", "content": piece})
+                    streamed_any_delta = True
+                    # 把 agentic_result 挂到 comparison_matrix 上供前端渲染补充视图
+                    if comparison_matrix is not None:
+                        comparison_matrix["synthesis_mode"] = "agentic"
+                        comparison_matrix["synthesis_markdown"] = assistant_full or analysis_md
+                        comparison_matrix["agentic_result"] = agentic_data
                 elif ev_type == "delta":
                     piece = str(event.get("content") or "")
                     if piece:
@@ -475,6 +590,17 @@ class ChatService:
                             comparison_matrix["cached"] = bool(event.get("cached"))
                     comparison_ok = comparison_matrix is not None
         except Exception as exc:  # noqa: BLE001
+            if self._is_fatal_llm_failure(exc):
+                yield from self._emit_classified_error(
+                    exc,
+                    session_id=session_id,
+                    query_id=query_id,
+                    intent="comparison",
+                    mode_id=effective_mode_id,
+                    emit_start=True,
+                )
+                state["ok"] = True
+                return
             logger.warning(f"对话多文献对比失败，回退常规检索：{exc}")
             comparison_ok = False
 
@@ -504,6 +630,9 @@ class ChatService:
                 "status": "ok",
             },
         ]
+        routing_step = self._build_routing_step(routing_decision)
+        if routing_step:
+            comp_trajectory.insert(0, routing_step)
         self._commit_turn(
             model=model,
             sessions=sessions,
@@ -538,6 +667,155 @@ class ChatService:
         yield self._sse(done_payload)
         state["ok"] = True
 
+    def _stream_research(
+        self,
+        *,
+        model: Any,
+        sessions: dict,
+        session_lock: Any,
+        background_tasks: BackgroundTasks,
+        session_id: str,
+        query_id: str,
+        message: str,
+        summary_snapshot: str,
+        memory_snapshot: dict[str, Any],
+        memory_block: str,
+        scope: dict | None,
+        research_target: Any,
+        effective_mode_id: str,
+        skill_prompt: str | None,
+        active_skill_id: str | None,
+        session_rlock: Any = None,
+        state: dict[str, bool],
+    ):
+        """流式执行统一自主研究 Agent；若未输出正文字节即失败，回退常规检索。"""
+        assistant_full = ""
+        started = False
+        done_event: dict[str, Any] | None = None
+        try:
+            for event in research_target(
+                message,
+                _memory_block=memory_block,
+                _skill_prompt=skill_prompt,
+            ):
+                if not isinstance(event, dict):
+                    continue
+                ev_type = event.get("type")
+                if ev_type == "progress":
+                    yield self._sse({"type": "progress", "content": str(event.get("content") or "")})
+                elif ev_type == "ui_action":
+                    yield self._sse(
+                        {
+                            "type": "ui_action",
+                            "action": str(event.get("action") or ""),
+                            "payload": event.get("payload") or {},
+                        }
+                    )
+                elif ev_type == "delta":
+                    piece = str(event.get("content") or "")
+                    if not piece:
+                        continue
+                    if not started:
+                        started = True
+                        yield self._start_frame(
+                            query_id=query_id,
+                            intent="research",
+                            retrieval_mode="kb",
+                            mode_id=effective_mode_id,
+                            skill_id=active_skill_id,
+                        )
+                    assistant_full += piece
+                    yield self._sse({"type": "delta", "content": piece})
+                elif ev_type == "done":
+                    done_event = event
+        except Exception as exc:
+            if self._is_fatal_llm_failure(exc):
+                yield from self._emit_classified_error(
+                    exc,
+                    session_id=session_id,
+                    query_id=query_id,
+                    intent="research",
+                    mode_id=effective_mode_id,
+                    emit_start=not started,
+                )
+                state["ok"] = True
+                return
+            logger.warning(f"统一自主研究 Agent 异常：{exc}")
+            if not started:
+                return
+            yield from self._emit_error(
+                session_id=session_id,
+                query_id=query_id,
+                intent="research",
+                mode_id=effective_mode_id,
+                error_code="RESEARCH_ERROR",
+                error_msg=f"研究过程异常中断：{exc}",
+                emit_start=False,
+            )
+            state["ok"] = True
+            return
+
+        if not started and done_event is None:
+            return
+        if not started:
+            yield self._start_frame(
+                query_id=query_id,
+                intent="research",
+                retrieval_mode="kb",
+                mode_id=effective_mode_id,
+                skill_id=active_skill_id,
+            )
+
+        final_answer = str((done_event or {}).get("answer") or assistant_full)
+        sources = list((done_event or {}).get("sources") or [])
+        images = list((done_event or {}).get("images") or [])
+        trajectory = list((done_event or {}).get("trajectory") or [])
+
+        self._commit_turn(
+            model=model,
+            sessions=sessions,
+            session_lock=session_lock,
+            background_tasks=background_tasks,
+            session_id=session_id,
+            message=message,
+            answer=final_answer,
+            latest_summary=summary_snapshot,
+            memory_snapshot=memory_snapshot,
+            sources=sources,
+            images=images,
+            scope=scope,
+            trajectory=trajectory,
+            mode_id=effective_mode_id,
+            skill_id=active_skill_id,
+            refresh_live_memory=True,
+            session_rlock=session_rlock,
+        )
+        done_payload: dict[str, Any] = {
+            "type": "done",
+            "query_id": query_id,
+            "intent": "research",
+            "retrieval_mode": "kb",
+            "mode_id": effective_mode_id,
+        }
+        if active_skill_id:
+            done_payload["skill_id"] = active_skill_id
+        if trajectory:
+            done_payload["trajectory"] = trajectory
+        if images:
+            done_payload["images"] = images
+        if sources:
+            done_payload["sources"] = sources
+        followups = build_followup_suggestions(
+            message,
+            final_answer,
+            sources,
+            abstained=False,
+        )
+        if followups:
+            done_payload["followups"] = followups
+        yield self._sse(done_payload)
+        state["ok"] = True
+
     def _stream_reading(
         self,
         *,
@@ -553,11 +831,13 @@ class ChatService:
         reading_target: Any,
         effective_mode_id: str,
         active_skill_id: str | None,
+        routing_decision: dict[str, Any] | None = None,
         state: dict[str, bool],
     ):
         """流式执行单篇自主精读；成功时将 state['ok'] 置为 True。"""
         events: queue.Queue = queue.Queue()
         reading_result = None
+        reading_error: Exception | None = None
 
         def _reading_worker() -> None:
             try:
@@ -581,7 +861,21 @@ class ChatService:
                 continue
             if kind == "result":
                 reading_result = payload
+            elif kind == "error" and isinstance(payload, Exception):
+                reading_error = payload
             break
+
+        if reading_error is not None and self._is_fatal_llm_failure(reading_error):
+            yield from self._emit_classified_error(
+                reading_error,
+                session_id=session_id,
+                query_id=query_id,
+                intent="reading",
+                mode_id=effective_mode_id,
+                emit_start=True,
+            )
+            state["ok"] = True
+            return
 
         if not reading_result:
             return
@@ -610,6 +904,9 @@ class ChatService:
             assistant_full += piece
             yield self._sse({"type": "delta", "content": piece})
         reading_trajectory = build_reading_trajectory(reading_result)
+        routing_step = self._build_routing_step(routing_decision)
+        if routing_step:
+            reading_trajectory.insert(0, routing_step)
         self._commit_turn(
             model=model,
             sessions=sessions,
@@ -843,6 +1140,8 @@ class ChatService:
         effective_mode_id: str,
         retrieval_mode: str,
         intent: str,
+        deep_mode: bool = False,
+        routing_decision: dict[str, Any] | None = None,
         skill_prompt: str | None,
         active_skill_id: str | None,
         personal_hits: list[dict[str, Any]],
@@ -859,6 +1158,15 @@ class ChatService:
         reference_sources: list[dict[str, Any]] = []
         attachment_context = None
         direct_answer = False
+        if deep_mode and kb_enabled and not direct_answer and not attachment:
+            deep_instruction = (
+                "【深度推导要求】请先直接、明确地回答用户的核心问题（例如哪篇论文提出了什么、"
+                "或关键结论是什么），再基于检索到的原文证据展开条理清晰的逐步推理、机制拆解或"
+                "公式推导；不要套用固定的四段式模板。"
+            )
+            skill_prompt = "\n\n".join(
+                part for part in [skill_prompt, deep_instruction] if part
+            )
 
         if effective_mode_id == "attachment" and attachment:
             intent = "attachment"
@@ -949,30 +1257,26 @@ class ChatService:
                             intent = "general_overview"
                         planned_queries = list(plan.get("queries") or [])
                 except Exception as exc:
-                    if self._is_auth_error(exc):
-                        error_msg, error_code = self._classify_error(exc)
-                        yield from self._emit_error(
+                    if self._is_fatal_llm_failure(exc):
+                        yield from self._emit_classified_error(
+                            exc,
                             session_id=session_id,
                             query_id=query_id,
                             intent=intent,
                             mode_id=effective_mode_id,
-                            error_code=error_code,
-                            error_msg=error_msg,
                         )
                         return
                     logger.warning(f"query plan failed, fallback to intent classification: {exc}")
                     try:
                         intent = model.query_expander.classify_intent(message)
                     except Exception as classify_exc:
-                        if self._is_auth_error(classify_exc):
-                            error_msg, error_code = self._classify_error(classify_exc)
-                            yield from self._emit_error(
+                        if self._is_fatal_llm_failure(classify_exc):
+                            yield from self._emit_classified_error(
+                                classify_exc,
                                 session_id=session_id,
                                 query_id=query_id,
                                 intent=intent,
                                 mode_id=effective_mode_id,
-                                error_code=error_code,
-                                error_msg=error_msg,
                             )
                             return
                         logger.warning(
@@ -1042,6 +1346,12 @@ class ChatService:
                 assistant_full += chunk
                 yield self._sse({"type": "delta", "content": chunk})
 
+            reference_images = _filter_reference_images(
+                reference_images,
+                reference_sources,
+                abstained=abstained,
+            )
+
             if personal_hits and not direct_answer and not attachment:
                 reference_sources = self._build_dual_kb_sources(reference_sources, personal_hits)
 
@@ -1056,6 +1366,9 @@ class ChatService:
                     abstain_reason=abstain_reason,
                     retrieval_trail=retrieval_trail,
                 )
+                routing_step = self._build_routing_step(routing_decision)
+                if routing_step:
+                    rag_trajectory.insert(0, routing_step)
                 if personal_hits and not direct_answer and not attachment:
                     rag_trajectory.append(
                         {
@@ -1225,6 +1538,33 @@ class ChatService:
         "source_quote": "原文引证",
         "structure": "结构组成",
     }
+
+    _MODE_ROUTE_LABELS = {
+        "kb_qa": "知识库检索",
+        "reading": "单篇深度精读",
+        "comparison": "多文献对比",
+        "direct": "直接对话",
+    }
+
+    @classmethod
+    def _build_routing_step(
+        cls,
+        routing_decision: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        if not isinstance(routing_decision, dict) or not routing_decision.get("intent"):
+            return None
+        intent_id = str(routing_decision.get("intent") or "")
+        intent_label = cls._MODE_ROUTE_LABELS.get(intent_id, intent_id)
+        reason = str(routing_decision.get("reason") or "").strip()
+        confidence = routing_decision.get("confidence")
+        conf_text = f"（置信度 {confidence}）" if confidence is not None else ""
+        detail = f"{reason}{conf_text}".strip() or f"采纳模型路由决策{conf_text}"
+        return {
+            "kind": "intent",
+            "label": f"LLM 路由决策：{intent_label}",
+            "detail": detail,
+            "status": "ok",
+        }
 
     @classmethod
     def _build_kb_trajectory(

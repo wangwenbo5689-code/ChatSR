@@ -22,6 +22,7 @@ class ModeContext:
     compare_mode: bool = False
     compare_intent: bool = False
     reading_intent: bool = False
+    llm_intent: str | None = None
 
 
 @dataclass(frozen=True)
@@ -82,7 +83,11 @@ def _build_default_registry() -> ModeRegistry:
                     not ctx.has_attachment
                     and ctx.kb_retrieval_enabled
                     and 2 <= ctx.selected_count <= 5
-                    and (ctx.compare_mode or ctx.compare_intent)
+                    and (
+                        ctx.compare_mode
+                        or ctx.llm_intent == "comparison"
+                        or (ctx.llm_intent is None and ctx.compare_intent)
+                    )
                 ),
             ),
             ResearchModeSpec(
@@ -92,7 +97,14 @@ def _build_default_registry() -> ModeRegistry:
                 matcher=lambda ctx: (
                     not ctx.has_attachment
                     and ctx.kb_retrieval_enabled
-                    and (ctx.deep_mode or (ctx.selected_count == 1 and ctx.reading_intent))
+                    and (
+                        ctx.llm_intent == "reading"
+                        or (
+                            ctx.llm_intent is None
+                            and ctx.selected_count == 1
+                            and (ctx.reading_intent or ctx.deep_mode)
+                        )
+                    )
                 ),
             ),
             ResearchModeSpec(

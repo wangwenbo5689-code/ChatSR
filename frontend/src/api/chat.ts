@@ -4,7 +4,14 @@
  */
 import type { ComparisonResult } from "./agents";
 import { reportUnauthorized } from "./http";
-import type { ChatAttachmentInfo, ChatImage, ChatSource, TrajectoryStep } from "../types";
+import type {
+  ChatAttachmentInfo,
+  ChatImage,
+  ChatSource,
+  ScopeSuggestion,
+  TrajectoryStep,
+  UiActionEvent,
+} from "../types";
 
 export interface ChatRequest {
   message: string;
@@ -24,6 +31,11 @@ export interface ChatRequest {
   attachmentId?: string | null;
   skillId?: string | null;
   kbSource?: "literature" | "personal" | "both";
+  modelProfileId?: string | null;
+  modelName?: string | null;
+  thinkingEnabled?: boolean | null;
+  reasoningEffort?: "low" | "medium" | "high" | null;
+  webSearchEnabled?: boolean;
 }
 
 export interface StreamHandlers {
@@ -32,6 +44,10 @@ export interface StreamHandlers {
   onProgress?: (text: string) => void;
   /** 多文献对比 Agent 秒出的六维证据矩阵。 */
   onComparison?: (matrix: ComparisonResult) => void;
+  /** 对比意图但未勾选足够文献时，后端自动匹配的候选范围（等待用户确认）。 */
+  onScopeConfirm?: (suggestion: ScopeSuggestion) => void;
+  /** 后端 Agent 下发的实时界面动作（如打开右侧 PDF 预览标签页）。 */
+  onUiAction?: (event: UiActionEvent) => void;
   onDelta: (text: string) => void;
   onDone: (event: {
     abstained?: boolean;
@@ -69,6 +85,13 @@ export function buildChatForm(request: ChatRequest): FormData {
   if (request.attachmentId) form.append("attachment_id", request.attachmentId);
   if (request.skillId) form.append("skill_id", request.skillId);
   if (request.kbSource) form.append("kb_source", request.kbSource);
+  if (request.modelProfileId) form.append("model_profile_id", request.modelProfileId);
+  if (request.modelName) form.append("model_name", request.modelName);
+  if (typeof request.thinkingEnabled === "boolean") {
+    form.append("thinking_enabled", request.thinkingEnabled ? "true" : "false");
+  }
+  if (request.reasoningEffort) form.append("reasoning_effort", request.reasoningEffort);
+  if (request.webSearchEnabled) form.append("web_search_enabled", "true");
   return form;
 }
 
@@ -122,6 +145,13 @@ export function dispatchFrame(frame: string, handlers: StreamHandlers) {
     handlers.onProgress?.(String(payload.content ?? ""));
   } else if (payload.type === "comparison" && payload.data) {
     handlers.onComparison?.(payload.data as ComparisonResult);
+  } else if (payload.type === "scope_confirm" && payload.data) {
+    handlers.onScopeConfirm?.(payload.data as ScopeSuggestion);
+  } else if (payload.type === "ui_action") {
+    handlers.onUiAction?.({
+      action: String(payload.action ?? ""),
+      payload: (payload.payload as UiActionEvent["payload"]) || {},
+    });
   } else if (payload.type === "start") {
     handlers.onStart?.(payload as any);
   } else if (payload.type === "done") {

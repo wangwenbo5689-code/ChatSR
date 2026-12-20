@@ -24,9 +24,11 @@ const props = withDefaults(
     page?: number | null;
     bboxes?: ChatSourceBbox[];
     allowAsk?: boolean;
+    fillContainer?: boolean;
   }>(),
   {
     allowAsk: false,
+    fillContainer: false,
   },
 );
 
@@ -43,6 +45,7 @@ const loading = ref(false);
 const errorText = ref("");
 const pageCount = ref(0);
 const currentPage = ref(1);
+const pageInput = ref("1");
 const zoomFactor = ref(1);
 const currentCssScale = ref(1);
 const canvasCssWidth = ref(0);
@@ -61,6 +64,9 @@ let activeRenderTask: import("pdfjs-dist").RenderTask | null = null;
 let activeTextLayer: import("pdfjs-dist").TextLayer | null = null;
 let renderSerial = 0;
 let copiedTimer: number | null = null;
+let resizeTimer: number | null = null;
+let resizeObserver: ResizeObserver | null = null;
+let lastObservedWidth = 0;
 
 const targetInitialPage = computed(() => {
   const fromBbox = props.bboxes?.find((b) => typeof b.page === "number" && b.page > 0)?.page;
@@ -274,6 +280,23 @@ function goPage(delta: number) {
   renderCurrentPage(true);
 }
 
+function jumpToInputPage() {
+  if (!pageCount.value) {
+    pageInput.value = String(currentPage.value);
+    return;
+  }
+  const parsed = Number.parseInt(pageInput.value, 10);
+  if (!Number.isFinite(parsed)) {
+    pageInput.value = String(currentPage.value);
+    return;
+  }
+  const next = Math.max(1, Math.min(parsed, pageCount.value));
+  pageInput.value = String(next);
+  if (next === currentPage.value) return;
+  currentPage.value = next;
+  renderCurrentPage(true);
+}
+
 function changeZoom(delta: number) {
   const next = Math.round(Math.max(0.6, Math.min(2.2, zoomFactor.value + delta)) * 10) / 10;
   if (next === zoomFactor.value) return;
@@ -343,6 +366,10 @@ function resetZoom() {
   renderCurrentPage(true);
 }
 
+watch(currentPage, (val) => {
+  pageInput.value = String(val);
+});
+
 watch(
   () => [props.pdfUrl, props.page, props.bboxes] as const,
   () => {
@@ -353,17 +380,35 @@ watch(
 
 onMounted(() => {
   loadDocument();
+  const container = scrollContainerRef.value;
+  if (container && typeof ResizeObserver !== "undefined") {
+    lastObservedWidth = container.clientWidth;
+    resizeObserver = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect?.width ?? 0;
+      if (!pdfDoc || Math.abs(width - lastObservedWidth) < 18) return;
+      lastObservedWidth = width;
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        void renderCurrentPage(false);
+      }, 120);
+    });
+    resizeObserver.observe(container);
+  }
 });
 
 onBeforeUnmount(() => {
   if (copiedTimer) window.clearTimeout(copiedTimer);
+  if (resizeTimer) window.clearTimeout(resizeTimer);
+  resizeObserver?.disconnect();
+  resizeObserver = null;
   renderSerial += 1;
   destroyLoadedDoc();
 });
 </script>
 
 <template>
-  <div class="pdf-viewer">
+  <div class="pdf-viewer" :class="{ 'is-fill': fillContainer }">
     <div class="pdf-toolbar">
       <div class="pdf-nav">
         <button
@@ -375,9 +420,20 @@ onBeforeUnmount(() => {
         >
           <ChevronLeftIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
         </button>
-        <span class="pdf-page-indicator">
-          {{ pageCount ? `第 ${currentPage} / ${pageCount} 页` : "加载中…" }}
+        <span v-if="pageCount" class="pdf-page-jump">
+          <input
+            v-model="pageInput"
+            type="number"
+            class="pdf-page-input"
+            :min="1"
+            :max="pageCount"
+            aria-label="跳转到页码"
+            @keydown.enter.prevent="jumpToInputPage"
+            @blur="jumpToInputPage"
+          />
+          <span class="pdf-page-total">/ {{ pageCount }} 页</span>
         </span>
+        <span v-else class="pdf-page-indicator">加载中…</span>
         <button
           type="button"
           class="pdf-tool-btn"
@@ -523,6 +579,50 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   background: #f3f4f6;
   overflow: hidden;
+}
+
+.pdf-viewer.is-fill {
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.pdf-page-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--chatsr-font-mono);
+  font-size: 11.5px;
+  color: var(--chatsr-text-secondary);
+}
+
+.pdf-page-input {
+  width: 44px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--chatsr-line);
+  border-radius: 5px;
+  background: #ffffff;
+  font-family: var(--chatsr-font-mono);
+  font-size: 11.5px;
+  color: var(--chatsr-text);
+  text-align: center;
+  outline: none;
+}
+
+.pdf-page-input:focus {
+  border-color: var(--chatsr-accent);
+}
+
+.pdf-page-input::-webkit-outer-spin-button,
+.pdf-page-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.pdf-page-total {
+  white-space: nowrap;
 }
 
 .pdf-toolbar {

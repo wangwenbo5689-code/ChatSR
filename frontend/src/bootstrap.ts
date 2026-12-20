@@ -1,7 +1,7 @@
 import { fetchCorpusFiles, fetchEmbeddingStatus, fetchHealth } from "./api/corpus";
-import { fetchSystemConfig } from "./api/system";
-import { listSessions } from "./api/sessions";
-import { ui } from "./state";
+import { fetchAvailableLlmModels, fetchSkills, fetchSystemConfig } from "./api/system";
+import { fetchSessions } from "./api/sessions";
+import { setActiveSkillId, setSelectedLlmProfileId, ui } from "./state";
 
 /** 顶部状态条：模型/索引/文献数量，失败时静默降级为灰点。 */
 export async function refreshStatus(): Promise<void> {
@@ -34,8 +34,11 @@ export async function refreshStatus(): Promise<void> {
 
 export async function refreshSessions(): Promise<void> {
   try {
-    ui.sessions = await listSessions();
-    if (!ui.currentSessionId && ui.sessions.length) {
+    const filter = ui.showingArchivedSessions ? "true" : "false";
+    const data = await fetchSessions(filter);
+    ui.sessions = data.sessions;
+    ui.archivedSessionCount = data.archived_count;
+    if (!ui.currentSessionId && !ui.showingArchivedSessions && ui.sessions.length) {
       ui.currentSessionId = ui.sessions[0].id;
     }
   } catch {
@@ -49,5 +52,32 @@ export async function loadGenerationLimits(): Promise<void> {
     ui.limits = config.generation_limits;
   } catch {
     ui.limits = null;
+  }
+}
+
+export async function loadSkills(): Promise<void> {
+  try {
+    const res = await fetchSkills();
+    ui.skills = res.skills || [];
+    if (ui.activeSkillId && !ui.skills.some((s) => s.id === ui.activeSkillId)) {
+      setActiveSkillId("");
+    }
+  } catch {
+    /* 接口不可用时保留现有状态 */
+  }
+}
+
+export async function loadAvailableLlmModels(): Promise<void> {
+  try {
+    const catalog = await fetchAvailableLlmModels();
+    ui.llmModels = catalog.models || [];
+    ui.llmAdapters = catalog.adapters || [];
+    const validIds = new Set(ui.llmModels.map((m) => m.id));
+    if (!ui.selectedLlmProfileId || !validIds.has(ui.selectedLlmProfileId)) {
+      const fallback = catalog.active_profile_id || ui.llmModels[0]?.id || "";
+      setSelectedLlmProfileId(fallback);
+    }
+  } catch {
+    /* 未登录或接口不可用时保留现有状态 */
   }
 }

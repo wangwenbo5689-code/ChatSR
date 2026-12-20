@@ -2,11 +2,15 @@
 import {
   NButton,
   NCard,
+  NCheckbox,
+  NCheckboxGroup,
   NDataTable,
   NDropdown,
   NEllipsis,
   NEmpty,
   NInput,
+  NInputNumber,
+  NModal,
   NProgress,
   NSelect,
   NSwitch,
@@ -28,6 +32,7 @@ import {
   DocumentDuplicateIcon,
   DocumentTextIcon,
   ExclamationTriangleIcon,
+  GlobeAltIcon,
   MagnifyingGlassIcon,
   RectangleStackIcon,
   ServerStackIcon,
@@ -47,10 +52,12 @@ import {
   fetchDocuments,
   fetchIndexReport,
   fetchOverview,
+  importOnlinePaper,
   indexPending,
   repairIndex,
+  searchOnlinePapers,
 } from "../api/kb";
-import type { KbDocument } from "../api/kb";
+import type { KbDocument, OnlinePaperItem } from "../api/kb";
 import InfoTip from "../components/InfoTip.vue";
 import KbDeleteModal from "../components/kb/KbDeleteModal.vue";
 import KbDetailPanel from "../components/kb/KbDetailPanel.vue";
@@ -366,6 +373,71 @@ const selectedDocs = computed(() => {
 const deleteModalVisible = ref(false);
 const deleteTargets = ref<KbDocument[]>([]);
 const deleteSubmitting = ref(false);
+
+const onlineModalOpen = ref(false);
+const onlineQuery = ref("");
+const onlineSources = ref<string[]>(["arxiv", "openalex", "crossref"]);
+const onlineYearFrom = ref<number | null>(null);
+const onlineSearching = ref(false);
+const onlineResults = ref<OnlinePaperItem[]>([]);
+const onlineUsedSources = ref<string[]>([]);
+const onlineImportingId = ref("");
+
+async function runOnlineSearch() {
+  const q = onlineQuery.value.trim();
+  if (!q) {
+    messageApi.warning("请输入文献检索关键词");
+    return;
+  }
+  onlineSearching.value = true;
+  try {
+    const res = await searchOnlinePapers({
+      q,
+      sources: onlineSources.value,
+      limit: 10,
+      yearFrom: onlineYearFrom.value,
+    });
+    onlineResults.value = res.items || [];
+    onlineUsedSources.value = res.sources_used || [];
+    if (!onlineResults.value.length) {
+      messageApi.info("未检索到匹配的公开学术文献");
+    }
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "联网检索失败");
+  } finally {
+    onlineSearching.value = false;
+  }
+}
+
+async function handleImportOnlinePaper(item: OnlinePaperItem) {
+  if (!item.pdf_url) return;
+  onlineImportingId.value = item.id;
+  try {
+    const res = await importOnlinePaper({
+      pdf_url: item.pdf_url,
+      title: item.title,
+    });
+    messageApi.success(`已加入后台入库队列：${res.filename}`);
+    if (res.job_id) {
+      let latest: AsyncUploadJob | null = null;
+      for (let i = 0; i < 60; i += 1) {
+        await new Promise((r) => setTimeout(r, 1000));
+        latest = await fetchUploadJob(res.job_id);
+        if (latest.status !== "running") break;
+      }
+      await refreshAll();
+      if (latest?.status === "done") {
+        messageApi.success(`已入库并完成索引：${res.filename}`);
+      } else if (latest?.status === "error") {
+        messageApi.error(latest.error || "入库建索引失败");
+      }
+    }
+  } catch (error) {
+    messageApi.error((error as Error)?.message || "下载入库失败");
+  } finally {
+    onlineImportingId.value = "";
+  }
+}
 
 function openDeleteModal(targets: KbDocument[]) {
   if (!targets.length) return;
@@ -713,6 +785,10 @@ onBeforeUnmount(() => {
           <template #icon><ArrowPathIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
           刷新
         </NButton>
+        <NButton class="head-btn" size="small" type="primary" secondary @click="onlineModalOpen = true">
+          <template #icon><GlobeAltIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
+          联网检索
+        </NButton>
         <NButton class="head-btn" size="small" secondary @click="batchIndex">
           <template #icon><CircleStackIcon class="ow-icon ow-icon-sm" aria-hidden="true" /></template>
           补齐索引
@@ -951,6 +1027,84 @@ onBeforeUnmount(() => {
       :submitting="deleteSubmitting"
       @confirm="submitDeleteModal"
     />
+
+    <NModal
+      v-model:show="onlineModalOpen"
+      preset="card"
+      title="联网检索公开学术文献（arXiv / OpenAlex / Crossref）"
+      style="width: min(860px, 94vw)"
+    >
+      <div class="online-search-bar">
+        <NInput
+          v-model:value="onlineQuery"
+          placeholder="输入论文标题、作者或研究关键词（支持中英文）"
+          clearable
+          @keydown.enter.prevent="runOnlineSearch"
+        />
+        <NInputNumber
+          v-model:value="onlineYearFrom"
+          :min="1990"
+          :max="2030"
+          placeholder="起始年份"
+          clearable
+          style="width: 120px"
+        />
+        <NButton type="primary" :loading="onlineSearching" @click="runOnlineSearch">
+          检索
+        </NButton>
+      </div>
+      <div class="online-source-row">
+        <NCheckboxGroup v-model:value="onlineSources">
+          <NCheckbox value="arxiv" label="arXiv" />
+          <NCheckbox value="openalex" label="OpenAlex" />
+          <NCheckbox value="crossref" label="Crossref" />
+        </NCheckboxGroup>
+        <span v-if="onlineUsedSources.length" class="online-source-hint">
+          本次响应源：{{ onlineUsedSources.join(" / ") }}
+        </span>
+      </div>
+      <div class="online-results-list">
+        <NEmpty
+          v-if="!onlineSearching && onlineResults.length === 0"
+          description="输入关键词后点击检索，支持将开放 PDF 一键下载并入库建索引"
+        />
+        <div v-for="item in onlineResults" :key="item.id" class="online-result-card">
+          <div class="online-result-head">
+            <a
+              v-if="item.url"
+              :href="item.url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="online-result-title"
+            >
+              {{ item.title }}
+            </a>
+            <span v-else class="online-result-title">{{ item.title }}</span>
+            <div class="online-result-actions">
+              <NTag size="small" round>{{ item.source }}</NTag>
+              <NButton
+                v-if="item.pdf_url"
+                size="tiny"
+                type="primary"
+                secondary
+                :loading="onlineImportingId === item.id"
+                :disabled="Boolean(onlineImportingId) && onlineImportingId !== item.id"
+                @click="handleImportOnlinePaper(item)"
+              >
+                下载入库
+              </NButton>
+            </div>
+          </div>
+          <div class="online-result-meta">
+            <span v-if="item.authors">{{ item.authors }}</span>
+            <span v-if="item.year">· {{ item.year }}</span>
+            <span v-if="item.venue">· {{ item.venue }}</span>
+            <span v-if="item.citation_count !== null">· 被引 {{ item.citation_count }}</span>
+          </div>
+          <p v-if="item.abstract" class="online-result-abs">{{ item.abstract }}</p>
+        </div>
+      </div>
+    </NModal>
   </div>
 </template>
 
@@ -1585,5 +1739,88 @@ onBeforeUnmount(() => {
   .detail-card {
     max-height: none;
   }
+}
+
+.online-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.online-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.online-source-hint {
+  font-size: 12px;
+  color: var(--chatsr-muted);
+}
+
+.online-results-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 58vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.online-result-card {
+  padding: 12px 14px;
+  border: 1px solid var(--chatsr-line-soft);
+  border-radius: 10px;
+  background: var(--chatsr-surface-muted);
+}
+
+.online-result-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.online-result-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--chatsr-text);
+  text-decoration: none;
+}
+
+.online-result-title:hover {
+  color: var(--chatsr-accent);
+  text-decoration: underline;
+}
+
+.online-result-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.online-result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--chatsr-muted);
+}
+
+.online-result-abs {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--chatsr-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 </style>

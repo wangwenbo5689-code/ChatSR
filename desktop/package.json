@@ -1,0 +1,87 @@
+{
+  "name": "chatsr-desktop",
+  "productName": "ChatSR",
+  "version": "1.0.0",
+  "description": "ChatSR 科研文献智能研究工作台桌面版",
+  "author": "ChatSR",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "build:web": "npm --prefix ../frontend run build",
+    "build:icon": "node scripts/make-icon.mjs",
+    "dist:dir": "npm run build:web && npm run build:icon && electron-builder --win --dir",
+    "dist:win": "npm run build:web && npm run build:icon && electron-builder --win"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "com.chatsr.desktop",
+    "productName": "ChatSR",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "dist",
+      "buildResources": "assets"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "splash.html",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../app",
+        "to": "backend/app",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**",
+          "!**/*.pyc"
+        ]
+      },
+      {
+        "from": "../frontend/dist",
+        "to": "backend/frontend/dist"
+      },
+      {
+        "from": "../config.ini",
+        "to": "backend/config.ini"
+      },
+      {
+        "from": "../requirements.txt",
+        "to": "backend/requirements.txt"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico",
+      "signAndEditExecutable": true
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ChatSR"
+    },
+    "portable": {
+      "artifactName": "ChatSR-Portable-${version}.exe"
+    }
+  }
+}

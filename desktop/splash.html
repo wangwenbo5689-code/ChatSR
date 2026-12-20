@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>ChatSR 正在启动</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #f8fafd;
+        color: #1f1f1f;
+        font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+        overflow: hidden;
+        user-select: none;
+      }
+      .titlebar {
+        height: 38px;
+        -webkit-app-region: drag;
+        background: #f0f4f9;
+        border-bottom: 1px solid #e3e8ef;
+      }
+      .stage {
+        height: calc(100vh - 38px);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 16px;
+        padding: 24px;
+      }
+      .brand {
+        font-size: 26px;
+        font-weight: 700;
+        letter-spacing: -0.03em;
+        color: #0f172a;
+      }
+      .brand span {
+        color: #1a73e8;
+      }
+      .status {
+        margin: 0;
+        font-size: 14px;
+        color: #5f6368;
+      }
+      .actions {
+        display: none;
+        gap: 10px;
+        margin-top: 8px;
+      }
+      .actions.visible {
+        display: flex;
+      }
+      .btn {
+        height: 34px;
+        padding: 0 16px;
+        border-radius: 999px;
+        border: 1px solid #d2dbe7;
+        background: #ffffff;
+        color: #1f1f1f;
+        font-size: 13px;
+        font-weight: 500;
+        cursor: pointer;
+      }
+      .btn.primary {
+        border-color: #1a73e8;
+        background: #1a73e8;
+        color: #ffffff;
+      }
+      .btn:hover {
+        opacity: 0.9;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="titlebar"></div>
+    <div class="stage">
+      <div class="brand">Chat<span>SR</span></div>
+      <p id="status" class="status">正在启动本地科研引擎与文献索引…</p>
+      <div id="actions" class="actions">
+        <button id="retry-btn" type="button" class="btn primary">重试启动</button>
+        <button id="logs-btn" type="button" class="btn">查看日志</button>
+      </div>
+    </div>
+    <script>
+      const statusEl = document.getElementById("status");
+      const actionsEl = document.getElementById("actions");
+      window.__setSplashStatus = (text, isError) => {
+        if (statusEl) statusEl.textContent = text;
+        if (actionsEl) actionsEl.classList.toggle("visible", Boolean(isError));
+      };
+      document.getElementById("retry-btn")?.addEventListener("click", () => {
+        window.__setSplashStatus("正在重新启动本地服务…", false);
+        window.chatsrDesktop?.restartBackend();
+      });
+      document.getElementById("logs-btn")?.addEventListener("click", () => {
+        window.chatsrDesktop?.openLogs();
+      });
+    </script>
+  </body>
+</html>

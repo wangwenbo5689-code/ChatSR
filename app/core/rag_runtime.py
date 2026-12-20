@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.core.rag import Rag
+from app.core.rag_config import RagConfig
 
 
 @dataclass
@@ -23,5 +24,8 @@ class RagBootstrap:
 
     @staticmethod
     def create_runtime(model_init_kwargs: dict[str, Any]) -> RagRuntime:
-        rag = Rag(**model_init_kwargs)
+        # 推荐路径：先把平铺 dict 转为结构化 RagConfig，再用 Rag.from_config()
+        # 老路径 Rag(**model_init_kwargs) 仍然完全兼容。
+        config = RagConfig.from_kwargs(model_init_kwargs)
+        rag = Rag.from_config(config)
         return RagRuntime(rag=rag)

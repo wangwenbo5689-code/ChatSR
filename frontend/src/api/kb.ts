@@ -210,3 +210,47 @@ export function fetchBibtex(docHashes?: string[]) {
     : "";
   return getJson<{ bibtex: string; count: number }>(`/api/kb/bibtex${query}`);
 }
+
+export interface OnlinePaperItem {
+  id: string;
+  title: string;
+  authors: string;
+  year: number | null;
+  venue: string;
+  abstract: string;
+  doi: string;
+  arxiv_id: string;
+  url: string;
+  pdf_url: string;
+  citation_count: number | null;
+  source: "arxiv" | "openalex" | "crossref" | string;
+}
+
+export interface OnlineSearchResponse {
+  query: string;
+  total: number;
+  sources_used: string[];
+  items: OnlinePaperItem[];
+}
+
+export function searchOnlinePapers(params: {
+  q: string;
+  sources?: string[];
+  limit?: number;
+  yearFrom?: number | null;
+}) {
+  const sp = new URLSearchParams();
+  sp.set("q", params.q.trim());
+  if (params.sources?.length) sp.set("sources", params.sources.join(","));
+  if (params.limit) sp.set("limit", String(params.limit));
+  if (params.yearFrom) sp.set("year_from", String(params.yearFrom));
+  return getJson<OnlineSearchResponse>(`/api/online/search?${sp.toString()}`);
+}
+
+export function importOnlinePaper(payload: { pdf_url: string; title: string }) {
+  return sendJson<{ ok: boolean; filename: string; job_id: string }>(
+    "/api/online/import",
+    "POST",
+    payload,
+  );
+}

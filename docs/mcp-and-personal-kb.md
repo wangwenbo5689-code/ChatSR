@@ -120,13 +120,14 @@ Resource：`chatsr://papers`、`chatsr://skills`、`chatsr://personal-kb`。
 
 ### 3.4 安全边界
 
-`/mcp` 目前**没有鉴权**，与本机 Web 界面同信。默认只监听 `127.0.0.1`，请勿把 `config.ini` 的 `server.host` 改成 `0.0.0.0` 后对公网暴露——那等于把知识库读写与精读算力开放给任何能访问该端口的人。需要局域网共享时，请在前面加一层带鉴权的反向代理。
+- 默认未开启 `--auth-enabled` 时，`/mcp` 与本机 Web 界面同信，仅监听 `127.0.0.1`；请勿直接将服务暴露到公网。
+- 开启 `--auth-enabled` 多人协作后，`/mcp` 与网页共用登录态（Bearer Token / Session Cookie），且个人知识库相关工具只操作当前登录账号的文档，文献库删除/模型修改仅管理员可操作。
 
 ## 四、科研技能与执行模式
 
 ### 4.1 技能
 
-`GET /api/skills` 返回已注册技能；聊天表单传 `skill_id` 时，技能正文会追加到静态 system prompt 的 `【当前激活科研技能】` 段之后，对精读、对比、普通问答都生效。
+`GET /api/skills` 与 `GET /api/system/skills` 返回已注册技能；聊天表单传 `skill_id` 时，技能正文会追加到静态 system prompt 的 `【当前激活科研技能】` 段之后，对常规问答、精读、对比与统一研究 Agent 都生效。前端左下角「设置 → 技能管理」与 `POST/PUT/DELETE /api/system/skills` 支持在线新增、编辑和删除自定义技能并**即时热生效**，无需重启服务。
 
 现有四个：`academic-polish`（学术润色）、`ccf-paper-reviewer`（CCF 审稿意见）、`related-work-writer`（相关工作）、`research-idea-gap`（选题缺口）。
 
@@ -147,7 +148,7 @@ temperature_hint: 0.2
 （这里写要追加到 system prompt 的正文指令）
 ```
 
-注册表在进程启动时扫描一次，**加完技能需重启服务**才生效。
+注册表在进程启动时扫描 `skills/*/SKILL.md` 初始化，之后通过技能管理接口所做的增删改会实时同步更新到内存与磁盘。
 
 ### 4.2 执行模式
 
@@ -156,9 +157,9 @@ temperature_hint: 0.2
 | 模式 | 优先级 | 命中条件 | 轨迹 |
 | --- | --- | --- | --- |
 | `attachment` | 10 | 带附件（与知识库检索互斥） | 不展示 |
-| `comparison` | 20 | 选中 2–5 篇 + 对比开关或对比意图 | 展示 |
+| `comparison` | 20 | 选中 2–5 篇 + 对比开关或对比意图（单篇指代词追问不触发） | 展示 |
 | `reading` | 30 | `deep_mode`，或选中 1 篇 + 精读意图 | 展示 |
 | `direct` | 40 | 关闭知识库检索 | 不展示 |
-| `kb_qa` | 50 | 兜底 | 展示 |
+| `kb_qa` | 50 | 兜底（常规知识库问答，或在开启自主研究时进入 `research`） | 展示 |
 
-`kb_source=personal` 时在路由结果之上覆盖为 `personal_kb`；对比或精读目标缺失时回落 `kb_qa`。
+`kb_source=personal` 时在路由结果之上覆盖为 `personal_kb`；当模型发生致命失效（如 401/402/429/断连/`LLM_FATAL`）时直接向前端返回明确错误并终止，不再回退到其他同样依赖 LLM 的链路。

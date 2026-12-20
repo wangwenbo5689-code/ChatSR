@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from collections.abc import Iterable
+import threading
+import time
+from collections.abc import Callable, Iterable
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -61,3 +64,87 @@ def normalize_tags(
         if len(normalized) >= max_tags:
             break
     return normalized
+
+
+# -------- SQLite "database is locked" 重试 --------
+
+def retry_on_locked(
+    max_attempts: int = 3,
+    initial_delay: float = 0.5,
+    backoff_factor: float = 2.0,
+) -> Callable[[Callable], Callable]:
+    """装饰器：捕获 SQLite OperationalError("database is locked") 并指数退避重试。
+
+    WAL 模式 + busy_timeout=5000ms 已经覆盖了大多数并发写场景，
+    本装饰器作为最后一道防线：极端并发下 SQLite 仍可能返回
+    "database is locked"，此时等待 0.5s → 1s → 2s 后重试。
+
+    用法：
+        @retry_on_locked()
+        def write_operation(...):
+            ...
+    """
+
+    def decorator(func: Callable) -> Callable:
+        @wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            delay = initial_delay
+            last_exc: Exception | None = None
+            for attempt in range(1, max_attempts + 1):
+                try:
+                    return func(*args, **kwargs)
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc).lower()
+                    if "locked" not in msg:
+                        raise
+                    last_exc = exc
+                    if attempt >= max_attempts:
+                        break
+                    time.sleep(delay)
+                    delay *= backoff_factor
+            # 所有重试耗尽，抛出最后一次异常
+            raise last_exc  # type: ignore[misc]
+
+        return wrapper
+
+    return decorator
+
+
+# -------- Chroma 写入串行化 --------
+# ChromaDB 底层用 SQLite + 自己的锁，多线程并发写理论上安全，
+# 但实际场景中（特别是 Chroma v0.5+）曾出现过批量写入时的
+# "database is locked" 和集合元数据损坏问题。
+# 这里提供一个进程内的写入信号量，把 Chroma 写操作串行化，
+# 确保一次只有一个线程在做 upsert/delete/collection 操作。
+
+_chroma_write_lock = threading.Lock()
+
+
+class ChromaWriteGuard:
+    """进程内 Chroma 写入串行化上下文管理器。
+
+    用法：
+        with ChromaWriteGuard():
+            collection.upsert(...)
+
+    或者作为装饰器：
+        @ChromaWriteGuard.decorator
+        def batch_upsert(...):
+            ...
+    """
+
+    def __enter__(self) -> ChromaWriteGuard:
+        _chroma_write_lock.acquire()
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        _chroma_write_lock.release()
+
+    @staticmethod
+    def decorator(func: Callable) -> Callable:
+        @wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            with ChromaWriteGuard():
+                return func(*args, **kwargs)
+
+        return wrapper

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -108,3 +109,40 @@ class RagConfig:
             }
         )
         return kwargs
+
+    @classmethod
+    def from_kwargs(cls, kwargs: dict[str, Any]) -> RagConfig:
+        """从 Rag.__init__ 的平铺关键字参数反向构建结构化 RagConfig。
+
+        字段归属规则：根据 LlmConfig / EmbeddingConfig / RerankConfig /
+        DoclingConfig / HistoryConfig 各自的 dataclass 签名分流，
+        剩余字段归属顶层 RagConfig。
+        """
+        kwargs = dict(kwargs or {})
+
+        def _extract(sub_cls: type) -> dict[str, Any]:
+            params = inspect.signature(sub_cls).parameters
+            extracted: dict[str, Any] = {}
+            for name in list(params.keys()):
+                if name in kwargs:
+                    extracted[name] = kwargs.pop(name)
+            return extracted
+
+        llm = LlmConfig(**_extract(LlmConfig))
+        embedding = EmbeddingConfig(**_extract(EmbeddingConfig))
+        rerank = RerankConfig(**_extract(RerankConfig))
+        docling = DoclingConfig(**_extract(DoclingConfig))
+        history = HistoryConfig(**_extract(HistoryConfig))
+
+        # 剩余字段直接作为 RagConfig 顶层字段（过滤掉 __init__ 不认识的）
+        top_params = inspect.signature(cls).parameters
+        top_kwargs = {k: v for k, v in kwargs.items() if k in top_params}
+
+        return cls(
+            llm=llm,
+            embedding=embedding,
+            rerank=rerank,
+            docling=docling,
+            history=history,
+            **top_kwargs,
+        )

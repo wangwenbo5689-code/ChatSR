@@ -5,6 +5,7 @@ export interface SessionItem {
   title: string;
   updated_at: number;
   message_count: number;
+  archived?: boolean;
 }
 
 export interface ChatImage {
@@ -60,6 +61,25 @@ export interface TrajectoryStep {
   status?: "ok" | "warn" | "error";
 }
 
+/** 自动匹配到的候选文献（用于对比范围确认）。 */
+export interface ScopeCandidate {
+  path: string;
+  doc_hash: string;
+  title: string;
+  file_name: string;
+  year: string;
+  confidence: number;
+  matched_terms: string[];
+}
+
+/** 后端在"对比意图但未勾选足够文献"时给出的候选范围，等待用户确认。 */
+export interface ScopeSuggestion {
+  question: string;
+  candidates: ScopeCandidate[];
+  reason: string;
+  suggested_mode: string;
+}
+
 export interface ChatMessage {
   role: "user" | "assistant";
   content: string;
@@ -75,6 +95,8 @@ export interface ChatMessage {
   mode_id?: string;
   skill_id?: string;
   attachment?: ChatMessageAttachment;
+  /** 对比范围确认卡片；用户确认或取消后清空。 */
+  scopeSuggestion?: ScopeSuggestion;
 }
 
 export interface SessionScopeMemory {
@@ -153,4 +175,26 @@ export interface KbOverview {
   models: { embedding: string; rerank: string };
   tags: KbTag[];
   tag_count: number;
+}
+
+export interface PreviewTab {
+  docHash: string;
+  title: string;
+  page: number;
+  bboxes?: ChatSourceBbox[];
+  sectionTitle?: string;
+  sourceText?: string;
+  viewMode?: "pdf" | "text";
+}
+
+export interface UiActionEvent {
+  action: string;
+  payload: {
+    doc_hash?: string;
+    doc_title?: string;
+    page?: number | null;
+    section_title?: string;
+    bboxes?: ChatSourceBbox[];
+    [key: string]: unknown;
+  };
 }

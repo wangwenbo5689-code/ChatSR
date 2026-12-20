@@ -17,6 +17,8 @@ from app.core.config_loader import (
     get_int,
     get_str,
     load_config,
+    load_dotenv,
+    plaintext_key_warnings,
 )
 from app.core.llm_settings_store import merge_llm_settings
 from app.core.model_settings_store import merge_model_settings
@@ -116,9 +118,15 @@ def parse_runtime_args():
     # 获取项目根目录 (向上两级)
     project_root = Path(__file__).resolve().parents[2]
 
+    # 先加载 .env 文件（零依赖纯 Python 解析，只补全不覆盖已存在的环境变量）
+    load_dotenv()
+
     # 加载 config.ini（不存在则返回空字典，自动回退到内置默认值）
     # 页面保存的 LLM / Embedding / Rerank 设置作为本地覆盖，优先级高于 config.ini、低于环境变量。
     cfg = merge_model_settings(merge_llm_settings(load_config()))
+
+    # 扫描 config.ini 是否有未被环境变量覆盖的明文 API Key，后续在 build_runtime_config 输出告警
+    cfg["_plaintext_key_warnings"] = plaintext_key_warnings(cfg)
 
     def _env(*names: str) -> str | None:
         """返回第一个非空环境变量的值。"""
@@ -534,7 +542,10 @@ def parse_runtime_args():
         help="Chroma 向量数据库持久化目录 (默认: corpus_embs/chroma)",
     )
 
-    return parser.parse_known_args()
+    parsed_args, unknown = parser.parse_known_args()
+    # 把明文 Key 告警附加到 namespace，供 build_runtime_config 在启动时输出
+    parsed_args._plaintext_key_warnings = cfg.get("_plaintext_key_warnings")
+    return parsed_args, unknown
 
 
 # ============================================================
@@ -551,8 +562,16 @@ def parse_runtime_args():
 # ============================================================
 def build_runtime_config(args) -> ApiRuntimeConfig:
     """构建运行时配置"""
+    from loguru import logger
+
     project_root = Path(__file__).resolve().parents[2]
     data_dir = project_root / "data"
+
+    # 输出明文 API Key 告警（从 parse_runtime_args 内部的 config 字典中获取）
+    warnings = getattr(args, "_plaintext_key_warnings", None)
+    if isinstance(warnings, list):
+        for msg in warnings:
+            logger.warning(msg)
 
     # 解析预加载语料文件
     corpus_files = [item.strip() for item in (args.corpus_files or "").split(",") if item.strip()]

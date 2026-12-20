@@ -152,3 +152,8 @@ class ChatStreamForm(BaseModel):
         "literature",
         description="检索数据源：literature（科研文献库）/ personal（个人知识库）/ both（双库联合）",
     )
+    model_profile_id: str | None = Field(None, description="可选：本轮对话使用的模型配置档案 ID")
+    model_name: str | None = Field(None, description="可选：覆盖该适配器下的具体模型 ID")
+    thinking_enabled: bool | None = Field(None, description="可选：是否开启深度思考 thinking")
+    reasoning_effort: str | None = Field(None, description="可选：推理强度 low / medium / high")
+    web_search_enabled: bool = Field(False, description="可选：是否允许联网检索学术文献")

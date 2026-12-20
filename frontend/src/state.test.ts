@@ -1,12 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearAllComposerDrafts, composerDrafts } from "./lib/drafts";
 import {
+  closeAllPreviewTabs,
+  closePreviewTab,
   currentPageFromHash,
+  findReusableNewSession,
   formatBytes,
   isCurrentSessionEmpty,
   isNewChatDisabled,
   navigate,
+  openPreviewTab,
   scopeTags,
+  setPreviewPaneWidth,
   ui,
 } from "./state";
 
@@ -30,7 +35,7 @@ describe("state router & helpers", () => {
   });
 
   it("resolves all registered page hashes including personal_kb", () => {
-    for (const page of ["chat", "settings", "llm", "kb", "personal_kb"] as const) {
+    for (const page of ["chat", "settings", "llm", "kb", "personal_kb", "members"] as const) {
       mockWindow.location.hash = `#/${page}`;
       expect(currentPageFromHash()).toBe(page);
     }
@@ -61,17 +66,17 @@ describe("state router & helpers", () => {
     expect(formatBytes(15 * 1024 * 1024)).toBe("15 MB");
   });
 
-  it("detects empty current session and disables duplicate new-chat creation", () => {
+  it("detects empty current session and keeps new-chat clickable unless streaming", () => {
     expect(isCurrentSessionEmpty()).toBe(false);
     expect(isNewChatDisabled()).toBe(false);
 
     ui.currentSessionId = "s-1";
     expect(isCurrentSessionEmpty()).toBe(true);
-    expect(isNewChatDisabled()).toBe(true);
+    expect(isNewChatDisabled()).toBe(false);
 
     composerDrafts["s-1"] = "   \n  ";
     expect(isCurrentSessionEmpty()).toBe(true);
-    expect(isNewChatDisabled()).toBe(true);
+    expect(isNewChatDisabled()).toBe(false);
 
     composerDrafts["s-1"] = "hello";
     expect(isCurrentSessionEmpty()).toBe(false);
@@ -91,5 +96,48 @@ describe("state router & helpers", () => {
     ui.page = "kb";
     expect(isCurrentSessionEmpty()).toBe(true);
     expect(isNewChatDisabled()).toBe(false);
+
+    ui.streaming = true;
+    expect(isNewChatDisabled()).toBe(true);
+  });
+
+  it("manages multi-tab preview pane open, dedup, switch, and close", () => {
+    closeAllPreviewTabs();
+    expect(ui.previewPane.open).toBe(false);
+    expect(ui.previewPane.tabs).toHaveLength(0);
+
+    openPreviewTab({ docHash: "h1", title: "Paper One", page: 2 });
+    openPreviewTab({ docHash: "h2", title: "Paper Two", page: 5 });
+    expect(ui.previewPane.open).toBe(true);
+    expect(ui.previewPane.tabs).toHaveLength(2);
+    expect(ui.previewPane.activeDocHash).toBe("h2");
+
+    openPreviewTab({ docHash: "h1", title: "Paper One", page: 7 });
+    expect(ui.previewPane.tabs).toHaveLength(2);
+    expect(ui.previewPane.activeDocHash).toBe("h1");
+    expect(ui.previewPane.tabs[0].page).toBe(7);
+
+    setPreviewPaneWidth(640);
+    expect(ui.previewPane.width).toBe(640);
+
+    closePreviewTab("h1");
+    expect(ui.previewPane.tabs).toHaveLength(1);
+    expect(ui.previewPane.activeDocHash).toBe("h2");
+    expect(ui.previewPane.open).toBe(true);
+
+    closePreviewTab("h2");
+    expect(ui.previewPane.tabs).toHaveLength(0);
+    expect(ui.previewPane.open).toBe(false);
+  });
+
+  it("finds an existing active empty session to reuse instead of creating duplicates", () => {
+    ui.sessions = [
+      { id: "s-archived", title: "新对话", updated_at: 300, message_count: 0, archived: true },
+      { id: "s-used", title: "论文提问", updated_at: 200, message_count: 2 },
+    ];
+    expect(findReusableNewSession()).toBeNull();
+
+    ui.sessions.push({ id: "s-empty", title: "新对话", updated_at: 100, message_count: 0 });
+    expect(findReusableNewSession()?.id).toBe("s-empty");
   });
 });

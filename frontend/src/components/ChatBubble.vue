@@ -18,14 +18,13 @@ import {
   TrashIcon,
 } from "@heroicons/vue/24/outline";
 
-import BrandLogo from "./BrandLogo.vue";
 import ComparisonMatrixCard from "./ComparisonMatrixCard.vue";
 import FigureLightbox from "./chat/FigureLightbox.vue";
 import TrajectoryPanel from "./chat/TrajectoryPanel.vue";
 import { exportDocumentFile } from "../api/export";
 import { createPersonalNote } from "../api/personalKb";
 import { copyToClipboard } from "../lib/clipboard";
-import { md, renderMarkdownCached } from "../lib/markdown";
+import { renderMarkdownCached } from "../lib/markdown";
 import { ui } from "../state";
 import type { ChatMessage, ChatSource } from "../types";
 
@@ -169,8 +168,11 @@ function onMarkdownClick(event: MouseEvent) {
 
 const COLLAPSE_MIN_CHARS = 260;
 const collapsed = ref(false);
+const citationsOpen = ref(false);
+const figuresOpen = ref(false);
 const trajectorySteps = computed(() => props.message.trajectory || []);
 const MODE_LABELS: Record<string, string> = {
+  research: "智能研究",
   reading: "深度精读",
   comparison: "多文献对比",
   kb_qa: "知识库检索",
@@ -205,14 +207,9 @@ const canCollapse = computed(
       (props.message.images?.length ?? 0) >= 2),
 );
 
-const tableSources = computed(() =>
-  (props.message.sources || []).filter((source) => source.element_type === "table"),
-);
-
 const collapsedMeta = computed(() => {
   const items = ["已收起", `共 ${bodyLength.value} 字`];
   if (parts.value.citations.length) items.push(`${parts.value.citations.length} 条引用`);
-  if (tableSources.value.length) items.push(`${tableSources.value.length} 条表格数据`);
   if (props.message.images?.length) items.push(`${props.message.images.length} 张配图`);
   return items.join(" · ");
 });
@@ -250,6 +247,14 @@ watch(
   },
 );
 
+watch(
+  () => props.message,
+  () => {
+    citationsOpen.value = false;
+    figuresOpen.value = false;
+  },
+);
+
 const citationItems = computed(() =>
   parts.value.citations.map((line) => {
     const numbered = line.match(/^\[(\d+)\]\s*(.*)$/);
@@ -265,27 +270,6 @@ const sourcesByIndex = computed(() => {
     map.set(String(source.index), source);
   }
   return map;
-});
-
-function mdCell(value: unknown): string {
-  const text = String(value ?? "").trim() || "—";
-  return text.replace(/\|/g, "\\|").replace(/\n+/g, " ");
-}
-
-const tableSourcesHtml = computed(() => {
-  const rows = tableSources.value;
-  if (!rows.length) return "";
-  const lines = [
-    "| 编号 | 文献 | 表格位置 | 页码 |",
-    "| --- | --- | --- | --- |",
-    ...rows.map(
-      (source) =>
-        `| ${mdCell(source.index)} | ${mdCell(source.doc_title)} | ${mdCell(
-          source.section_title,
-        )} | ${mdCell(source.page ? `第 ${source.page} 页` : "")} |`,
-    ),
-  ];
-  return md.render(lines.join("\n"));
 });
 
 function openSource(item: { index: string }) {
@@ -308,15 +292,6 @@ async function copyMarkdown() {
 
 <template>
   <div class="bubble-row" :class="message.role">
-    <div
-      v-if="message.role === 'assistant'"
-      class="bubble-avatar"
-      :class="{ 'is-thinking': message.pending }"
-      aria-hidden="true"
-    >
-      <BrandLogo class="gemini-avatar-spark" :size="28" />
-    </div>
-
     <div class="bubble" :class="[message.role, { error: message.error }]">
       <div v-if="message.pending && !message.content && !message.comparison" class="typing">
         <span class="typing-dots"><span></span><span></span><span></span></span>
@@ -362,63 +337,90 @@ async function copyMarkdown() {
 
           <div v-if="parts.body" class="md-body" v-html="html" @click="onMarkdownClick"></div>
 
-          <div v-if="citationItems.length" class="citations">
-            <p class="citations-title">
+          <div v-if="citationItems.length" class="citations evidence-card">
+            <button
+              type="button"
+              class="evidence-card-head"
+              :aria-expanded="citationsOpen"
+              @click="citationsOpen = !citationsOpen"
+            >
               <BookOpenIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
               <span>引用来源</span>
               <span class="citations-count">{{ citationItems.length }}</span>
-            </p>
-            <ul>
-              <li
-                v-for="item in citationItems"
-                :key="item.key"
-                :class="{ clickable: !!sourcesByIndex.get(item.index) }"
-                :title="sourcesByIndex.get(item.index) ? '查看原文与 PDF 高亮' : ''"
-                @click="openSource(item)"
-              >
-                <span v-if="item.index" class="cite-index">{{ item.index }}</span>
-                <span class="cite-text">{{ item.text }}</span>
-                <span v-if="sourcesByIndex.get(item.index)" class="cite-hint">
-                  原文
-                  <ArrowTopRightOnSquareIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-                </span>
-              </li>
-            </ul>
-          </div>
-
-          <div v-if="tableSources.length" class="data-sources">
-            <p class="citations-title">
-              <BookOpenIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-              <span>表格数据来源</span>
-            </p>
-            <div class="md-body" v-html="tableSourcesHtml"></div>
+              <ChevronUpIcon
+                v-if="citationsOpen"
+                class="ow-icon ow-icon-xs evidence-card-chevron"
+                aria-hidden="true"
+              />
+              <ChevronDownIcon
+                v-else
+                class="ow-icon ow-icon-xs evidence-card-chevron"
+                aria-hidden="true"
+              />
+            </button>
+            <div v-if="citationsOpen" class="evidence-card-body">
+              <ul>
+                <li
+                  v-for="item in citationItems"
+                  :key="item.key"
+                  :class="{ clickable: !!sourcesByIndex.get(item.index) }"
+                  :title="sourcesByIndex.get(item.index) ? '查看原文与 PDF 高亮' : ''"
+                  @click="openSource(item)"
+                >
+                  <span v-if="item.index" class="cite-index">{{ item.index }}</span>
+                  <span class="cite-text">{{ item.text }}</span>
+                  <span v-if="sourcesByIndex.get(item.index)" class="cite-hint">
+                    原文
+                    <ArrowTopRightOnSquareIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+                  </span>
+                </li>
+              </ul>
+            </div>
           </div>
         </template>
 
         <div
           v-if="!collapsed && message.role === 'assistant' && message.images?.length"
-          class="figure-list"
+          class="figure-list evidence-card"
         >
-          <p class="figures-title">
+          <button
+            type="button"
+            class="evidence-card-head"
+            :aria-expanded="figuresOpen"
+            @click="figuresOpen = !figuresOpen"
+          >
             <PhotoIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
             <span>文献配图</span>
-          </p>
-          <div class="figure-grid">
-            <figure v-for="(img, index) in message.images" :key="img.url" class="figure-item">
-              <button
-                type="button"
-                class="figure-thumb"
-                :aria-label="`放大预览：${figureCaption(img)}`"
-                @click="openPreview(index)"
-              >
-                <img :src="img.url" :alt="img.caption || '文献配图'" loading="lazy" />
-                <span class="figure-zoom">
-                  <ArrowsPointingOutIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
-                  放大
-                </span>
-              </button>
-              <figcaption>{{ figureCaption(img) }}</figcaption>
-            </figure>
+            <span class="citations-count">{{ message.images.length }}</span>
+            <ChevronUpIcon
+              v-if="figuresOpen"
+              class="ow-icon ow-icon-xs evidence-card-chevron"
+              aria-hidden="true"
+            />
+            <ChevronDownIcon
+              v-else
+              class="ow-icon ow-icon-xs evidence-card-chevron"
+              aria-hidden="true"
+            />
+          </button>
+          <div v-if="figuresOpen" class="evidence-card-body">
+            <div class="figure-grid">
+              <figure v-for="(img, index) in message.images" :key="img.url" class="figure-item">
+                <button
+                  type="button"
+                  class="figure-thumb"
+                  :aria-label="`放大预览：${figureCaption(img)}`"
+                  @click="openPreview(index)"
+                >
+                  <img :src="img.url" :alt="img.caption || '文献配图'" loading="lazy" />
+                  <span class="figure-zoom">
+                    <ArrowsPointingOutIcon class="ow-icon ow-icon-xs" aria-hidden="true" />
+                    放大
+                  </span>
+                </button>
+                <figcaption>{{ figureCaption(img) }}</figcaption>
+              </figure>
+            </div>
           </div>
         </div>
 
@@ -541,46 +543,12 @@ async function copyMarkdown() {
   display: flex;
   align-items: flex-start;
   gap: 0;
-  margin-bottom: 42px;
+  margin-bottom: 32px;
 }
 
 .bubble-row.user {
   justify-content: flex-end;
-  margin-bottom: 30px;
-}
-
-.bubble-avatar {
-  position: absolute;
-  left: -44px;
-  top: 2px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-}
-
-.gemini-avatar-spark {
-  width: 28px;
-  height: 28px;
-}
-
-.bubble-avatar.is-thinking .gemini-avatar-spark {
-  animation: gemini-pulse 1.8s ease-in-out infinite;
-}
-
-@keyframes gemini-pulse {
-  0%,
-  100% {
-    transform: scale(1) rotate(0deg);
-    opacity: 0.9;
-  }
-  50% {
-    transform: scale(1.14) rotate(45deg);
-    opacity: 1;
-  }
+  margin-bottom: 22px;
 }
 
 .bubble {
@@ -590,19 +558,19 @@ async function copyMarkdown() {
 }
 
 .bubble.user {
-  max-width: min(760px, 84%);
-  padding: 14px 22px;
+  max-width: min(600px, 78%);
+  padding: 11px 18px;
   border: 0;
-  border-radius: 26px 26px 6px 26px;
+  border-radius: 24px 4px 24px 24px;
   background: var(--chatsr-surface-hover);
   color: var(--chatsr-text);
-  font-size: 16.5px;
-  line-height: 1.72;
+  font-size: 15.5px;
+  line-height: 1.6;
 }
 
 .bubble.user .md-body {
-  font-size: 16.5px;
-  line-height: 1.72;
+  font-size: 15.5px;
+  line-height: 1.6;
   color: var(--chatsr-text);
 }
 
@@ -772,25 +740,43 @@ async function copyMarkdown() {
   transform: translateY(-1px);
 }
 
-/* References & Data Sources */
-.citations,
-.data-sources {
-  margin-top: 22px;
-  padding: 18px 20px;
-  border-radius: 18px;
+/* References, Data Sources & Figures */
+.evidence-card {
+  margin-top: 14px;
+  border-radius: 16px;
   background: var(--chatsr-surface-subtle);
   border: 1px solid var(--chatsr-line-soft);
+  overflow: hidden;
 }
 
-.citations-title,
-.figures-title {
+.evidence-card-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 12px;
-  font-size: 14px;
-  font-weight: 600;
+  width: 100%;
+  padding: 11px 16px;
+  border: 0;
+  background: transparent;
+  font-size: 13.5px;
+  font-weight: 500;
   color: var(--chatsr-text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.evidence-card-head:hover {
+  background: rgba(31, 31, 31, 0.03);
+  color: var(--chatsr-text);
+}
+
+.evidence-card-chevron {
+  margin-left: auto;
+  color: var(--chatsr-muted);
+}
+
+.evidence-card-body {
+  padding: 2px 18px 16px;
 }
 
 .citations-count {
@@ -868,10 +854,6 @@ async function copyMarkdown() {
 }
 
 /* Figures */
-.figure-list {
-  margin-top: 18px;
-}
-
 .figure-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
@@ -882,8 +864,8 @@ async function copyMarkdown() {
   margin: 0;
   padding: 10px;
   border: 1px solid var(--chatsr-line-soft);
-  border-radius: 16px;
-  background: var(--chatsr-surface-subtle);
+  border-radius: 14px;
+  background: #ffffff;
 }
 
 .figure-thumb {
@@ -951,14 +933,14 @@ async function copyMarkdown() {
 .tool-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 13px;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--chatsr-muted);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease;
@@ -996,12 +978,12 @@ async function copyMarkdown() {
 }
 
 .followup-chip {
-  padding: 10px 16px;
+  padding: 8px 14px;
   border: 1px solid var(--chatsr-line-soft);
   border-radius: 999px;
   background: var(--chatsr-surface-muted);
   color: var(--chatsr-text);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.45;
   text-align: left;
   cursor: pointer;
@@ -1018,18 +1000,6 @@ async function copyMarkdown() {
   .bubble-row {
     gap: 10px;
     margin-bottom: 24px;
-  }
-
-  .bubble-avatar {
-    position: static;
-    width: 24px;
-    height: 24px;
-    margin-top: 2px;
-  }
-
-  .gemini-avatar-spark {
-    width: 20px;
-    height: 20px;
   }
 
   .bubble.user {

@@ -101,9 +101,8 @@ class PluggableEmbeddingTests(unittest.TestCase):
             self.assertAlmostEqual(math.sqrt(sum(v * v for v in vec)), 1.0, places=5)
 
     def test_api_embedding_requires_api_key(self):
-        with patch.dict("os.environ", {}, clear=True):
-            with self.assertRaises(ValueError):
-                ApiEmbeddingFunction(api_key=None)
+        with patch.dict("os.environ", {}, clear=True), self.assertRaises(ValueError):
+            ApiEmbeddingFunction(api_key=None)
 
     def test_api_embedding_same_model_local_fallback_and_rejects_mismatched_dir(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,13 +112,12 @@ class PluggableEmbeddingTests(unittest.TestCase):
             diff_dir.mkdir()
 
             # 不同模型目录不允许回退，防止污染 1024 维索引
-            with patch.dict("os.environ", {}, clear=True):
-                with self.assertRaises(ValueError):
-                    ApiEmbeddingFunction(
-                        model_name="BAAI/bge-m3",
-                        api_key=None,
-                        fallback_local_path=str(diff_dir),
-                    )
+            with patch.dict("os.environ", {}, clear=True), self.assertRaises(ValueError):
+                ApiEmbeddingFunction(
+                    model_name="BAAI/bge-m3",
+                    api_key=None,
+                    fallback_local_path=str(diff_dir),
+                )
 
             # 同模型目录（bge-m3 ↔ BAAI/bge-m3）在 API 异常时自动回退本地编码
             fn = ApiEmbeddingFunction(

@@ -5,6 +5,7 @@ import re
 from loguru import logger
 
 from app.api.route_utils import clamp_generation_params
+from app.core.cot_selector import needs_cot_reasoning
 from app.core.rag_common import TABLE_SOURCE_MARKER
 from app.core.rag_defaults import (
     DEFAULT_CONTEXT_LEN,
@@ -17,6 +18,7 @@ from app.core.rag_prompts import (
     DIRECT_ANSWER_USER_CONTEXT_TEMPLATE,
     PROMPT_TEMPLATE,
     RAG_SYSTEM_INSTRUCTIONS,
+    RAG_SYSTEM_INSTRUCTIONS_COT,
 )
 from app.core.skill_registry import append_skill_prompt
 from app.services.rag_retrieval_service import DocumentSelectionRequiredError
@@ -477,6 +479,7 @@ class RagGenerationService:
         history=None,
         history_summary=None,
         system_prompt=None,
+        query: str | None = None,
     ):
         """使用 LangChain LLM 流式生成回答。
 
@@ -490,11 +493,23 @@ class RagGenerationService:
             limits=getattr(self.rag, "generation_limits", {}),
         )
         effective_system_prompt = system_prompt
+        default_prompt_used = False
         if (
             effective_system_prompt is None
             and getattr(self.rag, "prompt_template", None) == PROMPT_TEMPLATE
         ):
             effective_system_prompt = RAG_SYSTEM_INSTRUCTIONS
+            default_prompt_used = True
+
+        # Phase 4: CoT 动态启用
+        if default_prompt_used and query:
+            try:
+                if needs_cot_reasoning(self.rag.llm, query):
+                    effective_system_prompt = RAG_SYSTEM_INSTRUCTIONS_COT
+                    logger.debug("stream_generate_answer: CoT prompt enabled for query")
+            except Exception:
+                pass
+
         if effective_system_prompt:
             messages = RagHistoryManager.project_messages(
                 history or [],

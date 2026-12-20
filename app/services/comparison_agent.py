@@ -20,8 +20,9 @@ from typing import Any
 from langchain_core.messages import HumanMessage, SystemMessage
 from loguru import logger
 
-from app.core.llm_factory import bind_llm_temperature
+from app.core.llm_factory import bind_llm_temperature, is_fatal_llm_error
 from app.core.skill_registry import append_skill_prompt
+from app.services.comparison_agent_agentic import AgenticComparisonAgent
 from app.services.reading_agent import (
     DocumentReader,
     _citation,
@@ -879,7 +880,25 @@ class ComparisonAgent:
         question: str = "",
         max_chars_per_section: int = 2400,
         skill_prompt: str | None = None,
+        use_agentic: bool = True,
     ) -> dict[str, Any]:
+        # --- 优先走 AgenticComparisonAgent（LLM 自主工具循环）---
+        if use_agentic and self.llm is not None:
+            try:
+                agentic = AgenticComparisonAgent(self.retriever, self.llm)
+                agentic_result = agentic.run(doc_ids, question=question)
+                # Agentic 成功时，仍然生成一个矩阵作为补充视图
+                base_result, has_evidence, doc_tables = self._extract_matrix(
+                    doc_ids, aspects=aspects, question=question,
+                    max_chars_per_section=max_chars_per_section,
+                )
+                agentic_result["matrix"] = base_result
+                agentic_result["skill_prompt"] = skill_prompt
+                return agentic_result
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(f"AgenticComparisonAgent 失败，回退确定性矩阵：{exc}")
+
+        # --- 回退路径：确定性矩阵 + LLM 综合（现有逻辑不变）---
         result, has_evidence, doc_tables = self._extract_matrix(
             doc_ids,
             aspects=aspects,
@@ -928,8 +947,23 @@ class ComparisonAgent:
         question: str = "",
         max_chars_per_section: int = 2400,
         skill_prompt: str | None = None,
+        use_agentic: bool = True,
     ) -> Iterator[dict[str, Any]]:
-        """流式对比：先秒出确定性证据矩阵，再流式输出基于原文证据与完整表格的 LLM 综合结论。"""
+        """流式对比：优先 LLM 自主工具循环（Agentic），失败回退确定性矩阵 + LLM 综合。"""
+        # --- 优先尝试 AgenticComparisonAgent ---
+        agentic_succeeded = False
+        agentic_result: dict[str, Any] | None = None
+        if use_agentic and self.llm is not None:
+            try:
+                agentic = AgenticComparisonAgent(self.retriever, self.llm)
+                agentic_result = agentic.run(doc_ids, question=question)
+                agentic_succeeded = True
+            except Exception as exc:  # noqa: BLE001
+                if is_fatal_llm_error(exc):
+                    raise
+                logger.warning(f"AgenticComparisonAgent 失败，回退矩阵流式：{exc}")
+
+        # --- 确定性矩阵仍然生成（秒级补充视图，永远可用）---
         base_result, has_evidence, doc_tables = self._extract_matrix(
             doc_ids,
             aspects=aspects,
@@ -940,11 +974,27 @@ class ComparisonAgent:
         use_llm = self.llm is not None and has_evidence
 
         matrix_payload = dict(base_result)
-        if use_llm:
+        if agentic_succeeded:
+            # Agentic 成功：矩阵里不填 synthesis_markdown（主分析来自 agentic_result）
+            matrix_payload["synthesis_markdown"] = ""
+            matrix_payload["synthesis_mode"] = "agentic"
+        elif use_llm:
             matrix_payload["synthesis_markdown"] = ""
             matrix_payload["synthesis_mode"] = "llm"
         yield {"type": "matrix", "data": matrix_payload}
 
+        # --- Agentic 成功：输出完整 agentic_result ---
+        if agentic_succeeded and agentic_result is not None:
+            yield {"type": "agentic_result", "data": agentic_result}
+            yield {
+                "type": "done",
+                "synthesis_mode": "agentic",
+                "synthesis_markdown": agentic_result.get("analysis_markdown") or "",
+                "agentic_result": agentic_result,
+            }
+            return
+
+        # --- 回退：现有 LLM 综合流式逻辑（完全不变）---
         if not use_llm:
             yield {
                 "type": "done",
@@ -977,6 +1027,8 @@ class ComparisonAgent:
                     chunks.append(piece)
                     yield {"type": "delta", "content": piece}
         except Exception as exc:  # noqa: BLE001
+            if is_fatal_llm_error(exc):
+                raise
             logger.warning(f"对比 Agent 流式综合失败，回退确定性抽取模式：{exc}")
             chunks.clear()
 

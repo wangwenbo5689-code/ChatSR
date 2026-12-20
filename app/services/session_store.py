@@ -63,7 +63,8 @@ class SessionStore:
                         updated_at INTEGER NOT NULL,
                         history TEXT NOT NULL DEFAULT '[]',
                         summary TEXT NOT NULL DEFAULT '',
-                        meta TEXT NOT NULL DEFAULT '{}'
+                        meta TEXT NOT NULL DEFAULT '{}',
+                        archived INTEGER NOT NULL DEFAULT 0
                     )
                 """)
                 columns = {
@@ -73,6 +74,10 @@ class SessionStore:
                     conn.execute("ALTER TABLE sessions ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'")
                 if "user_id" not in columns:
                     conn.execute("ALTER TABLE sessions ADD COLUMN user_id TEXT NOT NULL DEFAULT ''")
+                if "archived" not in columns:
+                    conn.execute(
+                        "ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0"
+                    )
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS idx_sessions_updated
                     ON sessions(updated_at DESC)
@@ -80,6 +85,10 @@ class SessionStore:
                 conn.execute("""
                     CREATE INDEX IF NOT EXISTS idx_sessions_user_updated
                     ON sessions(user_id, updated_at DESC)
+                """)
+                conn.execute("""
+                    CREATE INDEX IF NOT EXISTS idx_sessions_user_archived_updated
+                    ON sessions(user_id, archived, updated_at DESC)
                 """)
                 conn.commit()
             finally:
@@ -166,6 +175,7 @@ class SessionStore:
             "history": history,
             "summary": row["summary"] or "",
             "meta": parsed_meta,
+            "archived": bool(row["archived"]) if "archived" in row.keys() else False,
         }
         if self.is_session_expired(session_data):
             return None
@@ -204,26 +214,40 @@ class SessionStore:
             logger.warning(f"failed to list session ids: {exc}")
             return []
 
-    def list_session_summaries(self, user_id: str | None = None) -> list[dict]:
+    @staticmethod
+    def _normalize_archived_filter(archived: str | None) -> str:
+        val = str(archived or "false").strip().lower()
+        return val if val in {"false", "true", "all"} else "false"
+
+    def list_session_summaries(
+        self,
+        user_id: str | None = None,
+        archived: str = "false",
+    ) -> list[dict]:
         """直接从 SQLite 按归属读取会话概要。
 
         不遍历内存缓存，避免全表取 id 后逐条回读的 N+1 查询，也不会把其他用户
         的会话灌入共享 LRU。
         """
+        archived_filter = self._normalize_archived_filter(archived)
+        clauses: list[str] = []
+        params: list[object] = []
+        if user_id:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        if archived_filter == "false":
+            clauses.append("archived = 0")
+        elif archived_filter == "true":
+            clauses.append("archived = 1")
+        where_sql = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+        sql = (
+            "SELECT id, title, created_at, updated_at, history, summary, meta, user_id, archived "
+            f"FROM sessions {where_sql}ORDER BY updated_at DESC"
+        )
         with self._db_lock:
             conn = self._connect()
             try:
-                if user_id:
-                    rows = conn.execute(
-                        "SELECT id, title, created_at, updated_at, history, summary, meta, user_id "
-                        "FROM sessions WHERE user_id = ? ORDER BY updated_at DESC",
-                        (user_id,),
-                    ).fetchall()
-                else:
-                    rows = conn.execute(
-                        "SELECT id, title, created_at, updated_at, history, summary, meta, user_id "
-                        "FROM sessions ORDER BY updated_at DESC",
-                    ).fetchall()
+                rows = conn.execute(sql, params).fetchall()
             finally:
                 conn.close()
         items: list[dict] = []
@@ -237,9 +261,30 @@ class SessionStore:
                     "title": data.get("title", "新对话"),
                     "updated_at": data.get("updated_at", 0),
                     "message_count": len(data.get("history", [])) * 2,
+                    "archived": bool(data.get("archived", False)),
                 }
             )
         return items
+
+    def count_archived_sessions(self, user_id: str | None = None) -> int:
+        """统计当前用户未过期的已归档会话数量。"""
+        with self._db_lock:
+            conn = self._connect()
+            try:
+                if user_id:
+                    rows = conn.execute(
+                        "SELECT created_at FROM sessions WHERE archived = 1 AND user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT created_at FROM sessions WHERE archived = 1"
+                    ).fetchall()
+            finally:
+                conn.close()
+        return sum(
+            1 for row in rows if not self.is_session_expired({"created_at": row["created_at"]})
+        )
 
     def get_session(self, session_id: str) -> dict | None:
         row = self.get_session_row(session_id)
@@ -259,7 +304,7 @@ class SessionStore:
                 conn = self._connect()
                 try:
                     rows = conn.execute(
-                        "SELECT id, title, created_at, updated_at, history, summary, meta FROM sessions"
+                        "SELECT id, user_id, title, created_at, updated_at, history, summary, meta, archived FROM sessions"
                     ).fetchall()
                 finally:
                     conn.close()
@@ -287,6 +332,7 @@ class SessionStore:
             json_dumps_safe(data.get("history", [])),
             data.get("summary", ""),
             json_dumps_safe(data.get("meta", {})),
+            1 if data.get("archived") else 0,
         )
 
     def save_session(self, session_id: str, session_data: dict) -> None:
@@ -298,11 +344,12 @@ class SessionStore:
                 conn = self._connect()
                 try:
                     conn.execute(
-                        "INSERT INTO sessions (id, user_id, title, created_at, updated_at, history, summary, meta) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        "INSERT INTO sessions (id, user_id, title, created_at, updated_at, history, summary, meta, archived) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         "ON CONFLICT(id) DO UPDATE SET "
                         "user_id=excluded.user_id, title=excluded.title, updated_at=excluded.updated_at, "
-                        "history=excluded.history, summary=excluded.summary, meta=excluded.meta",
+                        "history=excluded.history, summary=excluded.summary, meta=excluded.meta, "
+                        "archived=excluded.archived",
                         self._session_row(session_id, session_data),
                     )
                     conn.commit()
@@ -324,8 +371,8 @@ class SessionStore:
                         self._session_row(sid, data) for sid, data in valid_sessions.items()
                     ]
                     conn.executemany(
-                        "INSERT INTO sessions (id, user_id, title, created_at, updated_at, history, summary, meta) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        "INSERT INTO sessions (id, user_id, title, created_at, updated_at, history, summary, meta, archived) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         rows,
                     )
                     conn.commit()
@@ -345,6 +392,7 @@ class SessionStore:
                 "history": [],
                 "summary": "",
                 "meta": {},
+                "archived": False,
             }
         else:
             sessions[session_id]["updated_at"] = current_ms
@@ -352,6 +400,7 @@ class SessionStore:
             sessions[session_id].setdefault("created_at", current_ms)
             sessions[session_id].setdefault("summary", "")
             sessions[session_id].setdefault("meta", {})
+            sessions[session_id].setdefault("archived", False)
         return sessions[session_id]
 
     @staticmethod
@@ -370,19 +419,51 @@ class SessionStore:
             return False
         return str(session_data.get("user_id") or "") == user_id
 
-    def list_sessions(self, sessions: dict[str, dict], user_id: str | None = None) -> list[dict]:
-        items = [
-            {
-                "id": sid,
-                "title": info.get("title", "新对话"),
-                "updated_at": info.get("updated_at", 0),
-                "message_count": len(info.get("history", [])) * 2,
-            }
-            for sid, info in sessions.items()
-            if user_id is None or not user_id or str(info.get("user_id") or "") == user_id
-        ]
+    def list_sessions(
+        self,
+        sessions: dict[str, dict],
+        user_id: str | None = None,
+        archived: str = "false",
+    ) -> list[dict]:
+        archived_filter = self._normalize_archived_filter(archived)
+        items = []
+        for sid, info in sessions.items():
+            if user_id and str(info.get("user_id") or "") != user_id:
+                continue
+            is_archived = bool(info.get("archived", False))
+            if archived_filter == "false" and is_archived:
+                continue
+            if archived_filter == "true" and not is_archived:
+                continue
+            items.append(
+                {
+                    "id": sid,
+                    "title": info.get("title", "新对话"),
+                    "updated_at": info.get("updated_at", 0),
+                    "message_count": len(info.get("history", [])) * 2,
+                    "archived": is_archived,
+                }
+            )
         items.sort(key=lambda item: item["updated_at"], reverse=True)
         return items
+
+    def set_session_archived(
+        self, sessions: dict[str, dict], session_id: str, archived: bool
+    ) -> bool:
+        if session_id not in sessions:
+            return False
+        sessions[session_id]["archived"] = bool(archived)
+        self.save_session(session_id, sessions[session_id])
+        return True
+
+    def set_sessions_archived(
+        self, sessions: dict[str, dict], session_ids: list[str], archived: bool
+    ) -> list[str]:
+        updated: list[str] = []
+        for session_id in session_ids:
+            if self.set_session_archived(sessions, session_id, archived):
+                updated.append(session_id)
+        return updated
 
     def get_session_payload(self, sessions: dict[str, dict], session_id: str) -> dict:
         if session_id not in sessions:
@@ -399,6 +480,7 @@ class SessionStore:
             "id": session_id,
             "title": session.get("title", "新对话"),
             "summary": session.get("summary", ""),
+            "archived": bool(session.get("archived", False)),
             "messages": self._history_to_messages(
                 session.get("history", []),
                 (session.get("meta") or {}).get("turns"),
@@ -565,6 +647,7 @@ class SessionStore:
             meta["memory"] = normalize_session_memory(memory)
         if session["title"] == "新对话":
             session["title"] = derive_session_title(message)
+        session["archived"] = False
         session["updated_at"] = now_ms()
         self.save_session(session_id, session)
         return final_history
@@ -765,7 +848,7 @@ class SessionCache(MutableMapping[str, dict]):
         db_ids = self._store.list_session_ids()
         seen = set(db_ids)
         with self._lock:
-            extra = [k for k in self._cache.keys() if k not in seen]
+            extra = [k for k in self._cache if k not in seen]
         return db_ids + extra
 
     def __iter__(self) -> Iterator[str]:

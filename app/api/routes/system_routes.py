@@ -9,6 +9,7 @@ from app.services.llm_settings_service import (
     LlmSettingsError,
     apply_llm_profile,
     delete_llm_profile,
+    list_available_llm_models,
     read_llm_settings,
     test_llm_connection,
     update_llm_settings,
@@ -83,10 +84,118 @@ class RerankSettingsPayload(BaseModel):
     apply: bool = Field(True, description="保存后是否立即热应用")
 
 
+class SkillUpsertPayload(BaseModel):
+    id: str = Field(..., min_length=2, max_length=49, description="技能 ID（小写字母、数字、连字符或下划线）")
+    name: str = Field(..., min_length=1, max_length=80, description="技能名称")
+    short_label: str = Field("", max_length=24, description="简短标签")
+    description: str = Field("", max_length=300, description="技能简介")
+    recommended_modes: list[str] = Field(default_factory=list, description="推荐模式")
+    temperature_hint: float | None = Field(None, ge=0.0, le=1.5, description="推荐温度")
+    prompt: str = Field(..., min_length=1, description="技能系统提示词正文（Markdown）")
+    enabled: bool = Field(True, description="是否启用")
+
+
+class SkillTogglePayload(BaseModel):
+    enabled: bool = Field(..., description="是否启用")
+
+
 @router.get("/api/skills", dependencies=[Depends(get_current_user)])
-def list_skills():
-    """列出可用的 CCF-A 科研写作、审稿与选题技能。"""
-    return {"skills": default_skill_registry.list_skills()}
+def list_skills(include_prompt: bool = False, include_disabled: bool = False):
+    """列出科研写作、审稿与选题技能。"""
+    return {
+        "skills": default_skill_registry.list_skills(
+            include_prompt=include_prompt,
+            include_disabled=include_disabled,
+        )
+    }
+
+
+@router.post("/api/skills", dependencies=[Depends(require_admin)])
+def create_skill(payload: SkillUpsertPayload, request: Request):
+    """新增或覆盖保存一条科研技能。"""
+    _require_local_request(request)
+    try:
+        saved = default_skill_registry.save_skill(
+            skill_id=payload.id,
+            name=payload.name,
+            short_label=payload.short_label,
+            description=payload.description,
+            recommended_modes=payload.recommended_modes,
+            temperature_hint=payload.temperature_hint,
+            prompt=payload.prompt,
+            enabled=payload.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "skill": saved.to_dict(include_prompt=True),
+        "skills": default_skill_registry.list_skills(include_prompt=True, include_disabled=True),
+    }
+
+
+@router.put("/api/skills/{skill_id}", dependencies=[Depends(require_admin)])
+def update_skill(skill_id: str, payload: SkillUpsertPayload, request: Request):
+    """更新指定 ID 的科研技能。"""
+    _require_local_request(request)
+    try:
+        saved = default_skill_registry.save_skill(
+            skill_id=skill_id,
+            name=payload.name,
+            short_label=payload.short_label,
+            description=payload.description,
+            recommended_modes=payload.recommended_modes,
+            temperature_hint=payload.temperature_hint,
+            prompt=payload.prompt,
+            enabled=payload.enabled,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "skill": saved.to_dict(include_prompt=True),
+        "skills": default_skill_registry.list_skills(include_prompt=True, include_disabled=True),
+    }
+
+
+@router.patch("/api/skills/{skill_id}/toggle", dependencies=[Depends(require_admin)])
+def toggle_skill(skill_id: str, payload: SkillTogglePayload, request: Request):
+    """启用或停用指定科研技能。"""
+    _require_local_request(request)
+    try:
+        saved = default_skill_registry.set_enabled(skill_id, payload.enabled)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "skill": saved.to_dict(include_prompt=True),
+        "skills": default_skill_registry.list_skills(include_prompt=True, include_disabled=True),
+    }
+
+
+@router.delete("/api/skills/{skill_id}", dependencies=[Depends(require_admin)])
+def delete_skill(skill_id: str, request: Request):
+    """删除指定科研技能。"""
+    _require_local_request(request)
+    try:
+        deleted = default_skill_registry.delete_skill(skill_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="技能不存在")
+    return {
+        "deleted": True,
+        "skills": default_skill_registry.list_skills(include_prompt=True, include_disabled=True),
+    }
+
+
+@router.post("/api/skills/reload", dependencies=[Depends(require_admin)])
+def reload_skills(request: Request):
+    """重新扫描 skills 目录下的 SKILL.md 文件。"""
+    _require_local_request(request)
+    default_skill_registry.reload()
+    return {
+        "skills": default_skill_registry.list_skills(include_prompt=True, include_disabled=True)
+    }
 
 
 @router.get("/api/health")
@@ -144,6 +253,12 @@ def system_config(request: Request):
         "generation_limits": context.config.generation_limits,
         "retrieval_strategy": context.config.retrieval_strategy,
     }
+
+
+@router.get("/api/system/llm/models", dependencies=[Depends(get_current_user)])
+def get_available_llm_models(request: Request):
+    """列出可供对话切换的模型档案与已注册适配器（不含敏感密钥）。"""
+    return list_available_llm_models(get_app_context(request))
 
 
 @router.get("/api/system/llm", dependencies=[Depends(require_admin)])

@@ -2,7 +2,6 @@
 import { NButton, NInput, useMessage } from "naive-ui";
 import { ref } from "vue";
 
-import BrandLogo from "./BrandLogo.vue";
 import { loginWithPassword, registerWithInvite, setupAdmin } from "../api/auth";
 import { ui } from "../state";
 
@@ -80,9 +79,10 @@ async function submitForm() {
   <div class="auth-gate">
     <div class="auth-card">
       <div class="auth-brand">
-        <BrandLogo :size="40" />
         <div>
-          <h1 class="auth-title">ChatSR</h1>
+          <h1 class="auth-title brand-wordmark">
+            Chat<span class="brand-wordmark-accent">SR</span>
+          </h1>
           <p class="auth-subtitle">
             {{
               ui.auth.needsSetup

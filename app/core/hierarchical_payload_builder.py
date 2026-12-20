@@ -2,6 +2,7 @@ import json
 import os
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -648,6 +649,8 @@ def build_hierarchical_document_payloads(
     doc_hash: str,
     doc_file: str,
     chunk_items: list[dict[str, Any]],
+    *,
+    section_role_annotator: Callable[[list[dict[str, Any]], str], list[str | None]] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """构建分层文档 payloads
 
@@ -655,6 +658,10 @@ def build_hierarchical_document_payloads(
         doc_hash: 文档哈希
         doc_file: 文档文件路径
         chunk_items: 分块项目列表
+        section_role_annotator: 可选的章节角色标注器。传入一个 callable，
+            它接收 ``(section_metas, paper_title)``，返回与 section_metas 等长的
+            ``list[str | None]``；list 中每个非 None 值会写入对应章节 metadata 的
+            ``section_role`` 字段。返回 None 或空列表表示该章节无角色（留给运行时规则兜底）。
 
     Returns:
         Dict[str, Dict[str, Any]]: 分层文档 payloads
@@ -681,6 +688,17 @@ def build_hierarchical_document_payloads(
         section_groups=section_groups,
         section_order=section_order,
     )
+    # -------- AI 章节角色标注（可选，有 annotator 才调用） --------
+    if section_role_annotator is not None and section_payload["metadatas"]:
+        try:
+            annotated = section_role_annotator(section_payload["metadatas"], paper_title) or []
+            for idx, role in enumerate(annotated):
+                if role and isinstance(role, str):
+                    section_payload["metadatas"][idx]["section_role"] = role
+        except Exception:
+            # 标注器失败时静默跳过，章节无角色由运行时规则兜底
+            pass
+
     element_payload = _build_element_payloads(
         doc_hash=doc_hash,
         paper_id=paper_id,

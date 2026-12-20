@@ -53,6 +53,7 @@ import ModelProfilesCard, {
 import ModelStatusCard, {
   type ModelStatusRow,
 } from "../components/settings/ModelStatusCard.vue";
+import { loadAvailableLlmModels } from "../bootstrap";
 import { formatTime } from "../state";
 
 type ModelTab = "llm" | "embedding" | "rerank";
@@ -269,6 +270,7 @@ async function saveSettings(apply: boolean): Promise<void> {
     const result = await updateLlmSettings(buildPayload(apply));
     current.value = result;
     closeEditor();
+    void loadAvailableLlmModels();
     messageApi.success(result.message);
   } catch (error) {
     messageApi.error(error instanceof Error ? error.message : "保存 LLM 配置失败");
@@ -284,6 +286,7 @@ async function applyProfile(profile: LlmProfile): Promise<void> {
   try {
     const result = await applyLlmProfile(profile.id);
     current.value = result;
+    void loadAvailableLlmModels();
     if (editorVisible.value && editingProfileId.value === profile.id) {
       const applied = result.profiles.find((item) => item.id === profile.id);
       if (applied) selectProfile(applied, true);
@@ -302,6 +305,7 @@ async function removeProfile(profile: LlmProfile): Promise<void> {
   try {
     const result = await deleteLlmProfile(profile.id);
     current.value = result;
+    void loadAvailableLlmModels();
     if (editingProfileId.value === profile.id) {
       closeEditor();
     }

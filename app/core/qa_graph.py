@@ -21,7 +21,11 @@ from typing import Any, TypedDict
 from loguru import logger
 
 from app.core.evidence_contract import build_evidence_report
+from app.core.evidence_judge import judge_evidence_via_llm
+from app.core.hyde_expansion import expand_with_hybrid_queries
+from app.core.reflexion_retry import reflexion_retry
 from app.core.retrieval_strategies import select_strategy_with_scores
+from app.core.strategy_selector import select_strategy_via_llm
 
 MAX_RETRIES = 1
 MAX_EVIDENCE_RETRIES = 1
@@ -133,6 +137,43 @@ class QaOrchestrator:
             allowed_doc_count = len(allowed) if allowed is not None else None
         except TypeError:
             allowed_doc_count = None
+
+        # 新路径：先试 LLM 选策略，置信度足够就直接用
+        llm_choice = None
+        try:
+            llm_choice = select_strategy_via_llm(
+                self.rag.llm,
+                str(state.get("query") or ""),
+                intent=intent or None,
+                selected_count=int(state.get("selected_count") or 0),
+                allowed_doc_count=allowed_doc_count,
+                has_history=bool(state.get("history")),
+            )
+        except Exception:
+            llm_choice = None
+
+        if llm_choice is not None:
+            from app.core.retrieval_strategies import get_strategy
+
+            strategy = get_strategy(llm_choice.strategy_id)
+            self.service._log_trace(
+                state.get("trace_ctx"),
+                "qa_graph_select_strategy_llm",
+                intent=intent,
+                strategy_id=strategy.strategy_id,
+                confidence=llm_choice.confidence,
+                retries=int(state.get("retries") or 0),
+            )
+            return {
+                "strategy_id": strategy.strategy_id,
+                "strategy": strategy.to_dict(),
+                "strategy_scores": {"llm": int(llm_choice.confidence * 100)},
+                "next_strategy": "",
+                "missing_slots": [],
+                "evidence_sufficient": False,
+            }
+
+        # 兜底：走原有规则打分链
         strategy, strategy_scores = select_strategy_with_scores(
             str(state.get("query") or ""),
             intent,
@@ -160,20 +201,40 @@ class QaOrchestrator:
 
     def _expand(self, state: QaState) -> dict[str, Any]:
         intent = str(state.get("intent") or "")
-        if intent == "document_overview":
-            return {"sub_queries": [str(state.get("query") or "")]}
         strategy_id = str(state.get("strategy_id") or "")
         planned = list(state.get("sub_queries") or [])
         if planned:
-            return {"sub_queries": self.service.enrich_strategy_queries(planned, strategy_id)}
-        queries = self.service.build_expanded_queries(
-            str(state.get("query") or ""),
-            intent,
-            history=state.get("history"),
-            history_summary=state.get("history_summary"),
+            base_queries = self.service.enrich_strategy_queries(planned, strategy_id)
+        elif intent == "document_overview":
+            base_queries = [str(state.get("query") or "")]
+        else:
+            base_queries = self.service.build_expanded_queries(
+                str(state.get("query") or ""),
+                intent,
+                history=state.get("history"),
+                history_summary=state.get("history_summary"),
+                strategy_id=strategy_id,
+            )
+
+        # 新路径：HyDE + 4 路视角改写，追加到 base_queries
+        try:
+            final_queries = expand_with_hybrid_queries(
+                self.rag.llm,
+                str(state.get("query") or ""),
+                base_queries,
+            )
+        except Exception:
+            final_queries = base_queries
+
+        self.service._log_trace(
+            state.get("trace_ctx"),
+            "qa_graph_expand",
+            base_count=len(base_queries),
+            final_count=len(final_queries),
+            intent=intent,
             strategy_id=strategy_id,
         )
-        return {"sub_queries": list(queries or [])}
+        return {"sub_queries": list(final_queries or [])}
 
     def _retrieve(self, state: QaState) -> dict[str, Any]:
         intent = str(state.get("intent") or "")
@@ -206,6 +267,60 @@ class QaOrchestrator:
             expected_docs = len(allowed) if allowed is not None else None
         except TypeError:
             expected_docs = None
+
+        # 新路径：先试 LLM Judge 语义判定
+        judge_result = None
+        if references:
+            try:
+                judge_result = judge_evidence_via_llm(
+                    self.rag.llm,
+                    str(state.get("query") or ""),
+                    references,
+                    strategy_id=str(state.get("strategy_id") or ""),
+                )
+            except Exception:
+                judge_result = None
+
+        if judge_result is not None:
+            # LLM Judge 输出 → 保持 evidence_report 的结构兼容下游
+            missing_slots = judge_result.missing_aspects
+            from app.core.retrieval_strategies import get_strategy
+
+            fallback = get_strategy(str(state.get("strategy_id") or "fact_lookup"))
+            next_strategy = (
+                fallback.fallback_strategy
+                if not judge_result.sufficient and missing_slots
+                else ""
+            )
+            self.service._log_trace(
+                state.get("trace_ctx"),
+                "qa_graph_grade_llm",
+                strategy_id=str(state.get("strategy_id") or ""),
+                sufficient=judge_result.sufficient,
+                confidence=judge_result.confidence,
+                missing_aspects=missing_slots,
+                next_strategy=next_strategy,
+            )
+            return {
+                "evidence_report": {
+                    "strategy_id": str(state.get("strategy_id") or "fact_lookup"),
+                    "sufficiency": 1.0 if judge_result.sufficient else judge_result.confidence,
+                    "usable": judge_result.sufficient,
+                    "missing_slots": missing_slots,
+                    "next_strategy": next_strategy,
+                    "expected_doc_count": expected_docs,
+                    "method_evidence": [],
+                    "result_evidence": [],
+                },
+                "sufficiency": 1.0 if judge_result.sufficient else judge_result.confidence,
+                "evidence_sufficient": judge_result.sufficient,
+                "missing_slots": list(missing_slots),
+                "next_strategy": next_strategy,
+                "abstained": not references,
+                "abstain_reason": "" if references else ABSTAIN_NO_EVIDENCE,
+            }
+
+        # 兜底：走原有正则槽位链
         report = build_evidence_report(
             references,
             str(state.get("strategy_id") or "fact_lookup"),
@@ -232,16 +347,70 @@ class QaOrchestrator:
         }
 
     def _rewrite(self, state: QaState) -> dict[str, Any]:
-        # 有证据但槽位缺失时，换一条策略做定向重检；完全无证据时保持原策略，
-        # 用原始提问再检索一次，避免在空库上反复换策略。
+        # 新路径：先试 Reflexion 反思重试
         references = state.get("references") or []
+        missing_slots = list(state.get("missing_slots") or [])
+        current_strategy = str(state.get("strategy_id") or "")
+        retries = int(state.get("retries") or 0)
+
+        reflexion = None
+        try:
+            evidence_summary_parts: list[str] = []
+            if references:
+                top_ref = references[0]
+                if isinstance(top_ref, dict):
+                    evidence_summary_parts.append(
+                        f"搜到 {len(references)} 条证据，第一条来自 "
+                        f"{top_ref.get('section_title', '未知章节')}"
+                    )
+            if missing_slots:
+                evidence_summary_parts.append("缺失：" + ", ".join(missing_slots[:5]))
+
+            reflexion = reflexion_retry(
+                self.rag.llm,
+                str(state.get("query") or ""),
+                current_strategy=current_strategy,
+                previous_evidence_summary="; ".join(evidence_summary_parts),
+                missing_aspects=missing_slots,
+            )
+        except Exception:
+            reflexion = None
+
+        if reflexion is not None:
+            self.service._log_trace(
+                state.get("trace_ctx"),
+                "qa_graph_rewrite_reflexion",
+                reason=reflexion.reason[:120],
+                next_strategy=reflexion.next_strategy,
+                rewrite_query=reflexion.rewrite_query[:120],
+            )
+            # 反思产出：next_strategy + 改写查询 + HyDE 扩展
+            try:
+                final_queries = expand_with_hybrid_queries(
+                    self.rag.llm,
+                    str(state.get("query") or ""),
+                    [reflexion.rewrite_query],
+                )
+            except Exception:
+                final_queries = [reflexion.rewrite_query]
+            return {
+                "retries": retries + 1,
+                "abstained": False,
+                "abstain_reason": "",
+                "strategy_id": reflexion.next_strategy,
+                "sub_queries": final_queries,
+                "next_strategy": "",
+                "missing_slots": [],
+            }
+
+        # 兜底：原有定向换策略 / 原始查询重试
         next_strategy = str(state.get("next_strategy") or "").strip()
         updates: dict[str, Any] = {
-            "retries": int(state.get("retries") or 0) + 1,
+            "retries": retries + 1,
             "abstained": False,
             "abstain_reason": "",
         }
-        if references and next_strategy and next_strategy != state.get("strategy_id"):
+        if references and next_strategy and next_strategy != current_strategy:
             updates["strategy_id"] = next_strategy
             updates["sub_queries"] = []
         else:

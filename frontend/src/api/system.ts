@@ -77,8 +77,46 @@ export interface LlmConnectionResult {
   message: string;
 }
 
+export interface AdapterPresetModel {
+  id: string;
+  label: string;
+  supports_thinking?: boolean;
+  supports_reasoning_effort?: boolean;
+}
+
+export interface LlmAdapterInfo {
+  id: string;
+  label: string;
+  description: string;
+  protocols: string[];
+  preset_models?: AdapterPresetModel[];
+}
+
+export interface AvailableLlmModel {
+  id: string;
+  name: string;
+  gen_model_type: string;
+  gen_model_name: string;
+  api_protocol: string;
+  adapter_id: string;
+  adapter_label: string;
+  preset_models?: AdapterPresetModel[];
+  is_active: boolean;
+}
+
+export interface AvailableLlmCatalog {
+  active_profile_id: string | null;
+  active_model_name: string;
+  adapters: LlmAdapterInfo[];
+  models: AvailableLlmModel[];
+}
+
 export function fetchSystemConfig() {
   return getJson<SystemConfig>("/api/system/config");
+}
+
+export function fetchAvailableLlmModels() {
+  return getJson<AvailableLlmCatalog>("/api/system/llm/models");
 }
 
 export function fetchLlmSettings() {
@@ -276,10 +314,59 @@ export interface AcademicSkill {
   description: string;
   recommended_modes: string[];
   temperature_hint: number | null;
+  enabled?: boolean;
+  is_builtin?: boolean;
+  prompt?: string;
 }
 
-export function fetchSkills() {
-  return getJson<{ skills: AcademicSkill[] }>("/api/skills");
+export interface SkillUpsertPayload {
+  id: string;
+  name: string;
+  short_label: string;
+  description: string;
+  recommended_modes: string[];
+  temperature_hint: number | null;
+  prompt: string;
+  enabled: boolean;
+}
+
+export function fetchSkills(options?: { includePrompt?: boolean; includeDisabled?: boolean }) {
+  const params = new URLSearchParams();
+  if (options?.includePrompt) params.set("include_prompt", "true");
+  if (options?.includeDisabled) params.set("include_disabled", "true");
+  const query = params.toString();
+  return getJson<{ skills: AcademicSkill[] }>(query ? `/api/skills?${query}` : "/api/skills");
+}
+
+export function createSkill(payload: SkillUpsertPayload) {
+  return sendJson<{ skill: AcademicSkill; skills: AcademicSkill[] }>("/api/skills", "POST", payload);
+}
+
+export function updateSkill(skillId: string, payload: SkillUpsertPayload) {
+  return sendJson<{ skill: AcademicSkill; skills: AcademicSkill[] }>(
+    `/api/skills/${encodeURIComponent(skillId)}`,
+    "PUT",
+    payload,
+  );
+}
+
+export function toggleSkill(skillId: string, enabled: boolean) {
+  return sendJson<{ skill: AcademicSkill; skills: AcademicSkill[] }>(
+    `/api/skills/${encodeURIComponent(skillId)}/toggle`,
+    "PATCH",
+    { enabled },
+  );
+}
+
+export function deleteSkill(skillId: string) {
+  return sendJson<{ deleted: boolean; skills: AcademicSkill[] }>(
+    `/api/skills/${encodeURIComponent(skillId)}`,
+    "DELETE",
+  );
+}
+
+export function reloadSkills() {
+  return sendJson<{ skills: AcademicSkill[] }>("/api/skills/reload", "POST");
 }
 
 export interface McpServerInfo {

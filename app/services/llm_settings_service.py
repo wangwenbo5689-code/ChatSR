@@ -8,15 +8,18 @@ LLM API 设置服务
 """
 
 import ipaddress
+import json
 import os
 import time
 from typing import Any
 from urllib.parse import urlparse
+from urllib.request import Request, urlopen
 
 from langchain_core.messages import HumanMessage
 from loguru import logger
 
 from app.core.chains import Chains
+from app.core.llm_adapter import default_llm_registry
 from app.core.llm_factory import create_llm
 from app.core.llm_settings_store import (
     PERSISTED_KEYS,
@@ -189,6 +192,236 @@ def read_llm_settings(context) -> dict[str, Any]:
     }
 
 
+_PROFILE_LLM_CACHE: dict[tuple[str, str, str, str], Any] = {}
+_REMOTE_MODELS_CACHE: dict[tuple[str, str], tuple[float, list[str]]] = {}
+_REMOTE_MODELS_TTL_SEC = 300.0
+
+
+def _clear_profile_llm_cache() -> None:
+    _PROFILE_LLM_CACHE.clear()
+
+
+def _fetch_remote_models(adapter_id: str, api_base_url: str, api_key: str) -> list[str]:
+    """轻量发现远端 OpenAI/DeepSeek 兼容接口的 /models 列表，带 5 分钟缓存与失败降级。"""
+    if adapter_id not in {"deepseek", "openai"}:
+        return []
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return []
+    base = str(api_base_url or "").strip().rstrip("/")
+    key = str(api_key or "").strip()
+    if not base or not key or not base.startswith(("http://", "https://")):
+        return []
+
+    now = time.monotonic()
+    cache_key = (adapter_id, base)
+    cached = _REMOTE_MODELS_CACHE.get(cache_key)
+    if cached is not None and (now - cached[0]) < _REMOTE_MODELS_TTL_SEC:
+        return list(cached[1])
+
+    req = Request(
+        f"{base}/models",
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json",
+        },
+        method="GET",
+    )
+    ids: list[str] = []
+    try:
+        with urlopen(req, timeout=2.0) as resp:
+            if getattr(resp, "status", 200) == 200:
+                payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+                data = payload.get("data") if isinstance(payload, dict) else None
+                if isinstance(data, list):
+                    for entry in data:
+                        if isinstance(entry, dict):
+                            mid = str(entry.get("id") or "").strip()
+                            if mid and mid not in ids:
+                                ids.append(mid)
+    except Exception:
+        ids = []
+
+    _REMOTE_MODELS_CACHE[cache_key] = (now, ids)
+    return list(ids)
+
+
+def _merge_preset_and_remote_models(
+    adapter_id: str,
+    presets: list[dict[str, Any]],
+    remote_ids: list[str],
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in presets:
+        mid = str(item.get("id") or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        merged.append(dict(item))
+
+    for raw_id in remote_ids:
+        mid = str(raw_id or "").strip()
+        if not mid or mid in seen:
+            continue
+        lowered = mid.lower()
+        if adapter_id == "deepseek" and lowered == "deepseek-reasoner":
+            continue
+        seen.add(mid)
+        entry: dict[str, Any] = {"id": mid, "label": mid}
+        if adapter_id == "deepseek":
+            entry["supports_thinking"] = True
+            entry["supports_reasoning_effort"] = any(
+                token in lowered for token in ("v4", "pro", "flash", "reasoner")
+            )
+        elif lowered.startswith(("o1", "o3")):
+            entry["supports_reasoning_effort"] = True
+        merged.append(entry)
+    return merged
+
+
+def list_available_llm_models(context) -> dict[str, Any]:
+    """返回所有登录用户可见的公开模型目录与适配器清单（不含任何 API Key）。"""
+    with SETTINGS_LOCK:
+        state = load_llm_state()
+        values = _current_values(context)
+        active_id = state.get("active_id")
+        raw_profiles = list(state.get("profiles") or [])
+
+    models: list[dict[str, Any]] = []
+    for item in raw_profiles:
+        adapter_meta = default_llm_registry.adapter_meta_for(
+            str(item.get("gen_model_type") or ""),
+            str(item.get("api_protocol") or ""),
+            str(item.get("api_base_url") or ""),
+        )
+        presets = default_llm_registry.preset_models_for(adapter_meta["id"])
+        remote_ids = _fetch_remote_models(
+            adapter_meta["id"],
+            str(item.get("api_base_url") or ""),
+            str(item.get("api_key") or ""),
+        )
+        models.append(
+            {
+                "id": item["id"],
+                "name": item.get("name") or item.get("gen_model_name") or item["id"],
+                "gen_model_type": item.get("gen_model_type") or "",
+                "gen_model_name": item.get("gen_model_name") or "",
+                "api_protocol": item.get("api_protocol") or DEFAULT_API_PROTOCOL,
+                "adapter_id": adapter_meta["id"],
+                "adapter_label": adapter_meta["label"],
+                "preset_models": _merge_preset_and_remote_models(
+                    adapter_meta["id"], presets, remote_ids
+                ),
+                "is_active": item["id"] == active_id,
+            }
+        )
+
+    if not models:
+        adapter_meta = default_llm_registry.adapter_meta_for(
+            str(values.get("gen_model_type") or ""),
+            str(values.get("api_protocol") or ""),
+            str(values.get("api_base_url") or ""),
+        )
+        presets = default_llm_registry.preset_models_for(adapter_meta["id"])
+        remote_ids = _fetch_remote_models(
+            adapter_meta["id"],
+            str(values.get("api_base_url") or ""),
+            str(_current_api_key(context) or ""),
+        )
+        models.append(
+            {
+                "id": "__default__",
+                "name": values.get("gen_model_name") or "当前默认模型",
+                "gen_model_type": values.get("gen_model_type") or "",
+                "gen_model_name": values.get("gen_model_name") or "",
+                "api_protocol": values.get("api_protocol") or DEFAULT_API_PROTOCOL,
+                "adapter_id": adapter_meta["id"],
+                "adapter_label": adapter_meta["label"],
+                "preset_models": _merge_preset_and_remote_models(
+                    adapter_meta["id"], presets, remote_ids
+                ),
+                "is_active": True,
+            }
+        )
+        active_id = "__default__"
+
+    return {
+        "active_profile_id": active_id,
+        "active_model_name": values.get("gen_model_name") or "",
+        "adapters": default_llm_registry.list_adapters(),
+        "models": models,
+    }
+
+
+def resolve_llm_for_profile(
+    context,
+    profile_id: str | None,
+    *,
+    model_name: str | None = None,
+    thinking_enabled: bool | None = None,
+    reasoning_effort: str | None = None,
+) -> tuple[Any, str | None]:
+    """按 profile_id 与可选模型名/思考强度解析并缓存 Chat 模型实例。"""
+    default_llm = getattr(getattr(context, "model", None), "llm", None)
+    pid = str(profile_id or "").strip()
+    clean_model = str(model_name or "").strip()
+    clean_effort = str(reasoning_effort or "").strip().lower()
+    if clean_effort not in {"low", "medium", "high"}:
+        clean_effort = ""
+
+    with SETTINGS_LOCK:
+        state = load_llm_state()
+        active_id = state.get("active_id")
+        use_default_profile = not pid or pid == "__default__" or pid == active_id
+        if (
+            use_default_profile
+            and not clean_model
+            and thinking_enabled is None
+            and not clean_effort
+        ):
+            return default_llm, None
+
+        if use_default_profile:
+            base_values = _current_values(context)
+            base_key = _current_api_key(context)
+            settings = _normalized_payload(context, base_values, base_key)
+            eff_pid = str(active_id or "__default__")
+        else:
+            profile = _profile_by_id(state, pid)
+            if profile is None:
+                return default_llm, None
+            settings = _normalized_payload(context, profile, profile.get("api_key"))
+            eff_pid = pid
+
+        if clean_model:
+            settings["gen_model_name"] = clean_model
+        if (
+            use_default_profile
+            and settings.get("gen_model_name") == _current_values(context).get("gen_model_name")
+            and thinking_enabled is None
+            and not clean_effort
+            and default_llm is not None
+        ):
+            return default_llm, None
+
+        cache_key = (
+            eff_pid,
+            str(settings.get("gen_model_type") or ""),
+            str(settings.get("gen_model_name") or ""),
+            f"{settings.get('api_base_url') or ''}|{thinking_enabled}|{clean_effort}",
+        )
+        cached = _PROFILE_LLM_CACHE.get(cache_key)
+        if cached is not None:
+            return cached, settings.get("gen_model_name")
+        llm = _create_llm_from_settings(
+            settings,
+            thinking_enabled=thinking_enabled,
+            reasoning_effort=clean_effort or None,
+        )
+        _PROFILE_LLM_CACHE[cache_key] = llm
+        return llm, settings.get("gen_model_name")
+
+
 _BLOCKED_METADATA_HOSTS = {
     "metadata.google.internal",
     "metadata",
@@ -279,7 +512,12 @@ def _normalized_payload(
     }
 
 
-def _create_llm_from_settings(settings: dict[str, Any]):
+def _create_llm_from_settings(
+    settings: dict[str, Any],
+    *,
+    thinking_enabled: bool | None = None,
+    reasoning_effort: str | None = None,
+):
     return create_llm(
         gen_model_type=settings["gen_model_type"],
         gen_model_name_or_path=settings["gen_model_name"],
@@ -289,6 +527,8 @@ def _create_llm_from_settings(settings: dict[str, Any]):
         api_timeout=settings["api_timeout"],
         api_version=settings["api_version"],
         ollama_host=settings.get("ollama_host", DEFAULT_OLLAMA_HOST),
+        thinking_enabled=thinking_enabled,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -344,6 +584,7 @@ def _safe_error(exc: Exception, api_key: str = "") -> str:
 
 
 def _persist_state(state: dict[str, Any], api_key: str = "") -> None:
+    _clear_profile_llm_cache()
     try:
         save_llm_state(state)
     except OSError as exc:

@@ -313,6 +313,7 @@ class KbMaintenanceMixin:
         new_doc_hash = self._doc_hash_for_file(path) or resolved_id
         rag = getattr(model, "rag", model)
         document_service = getattr(rag, "_document_service", None)
+        llm = getattr(rag, "llm", None)
 
         # 1) 先分块，失败不影响既有索引
         chunk_items: list[dict[str, Any]] = []
@@ -350,6 +351,7 @@ class KbMaintenanceMixin:
                 doc_hash=new_doc_hash,
                 doc_file=str(path),
                 chunk_items=chunk_items,
+                llm=llm,
             )
             index_service = getattr(rag, "index_service", None) or getattr(
                 rag, "_index_service", None

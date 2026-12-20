@@ -1,6 +1,6 @@
 # 检索策略与证据契约 Agent 设计
 
-> 状态：每条策略均已接入独立检索流水线，P2 精读/对比 Agent 已实现 REST 入口，后端全量 246 项测试通过。本文记录当前边界、策略注册表、证据契约与后续 Agent 接入方式。
+> 状态：每条策略均已接入独立检索流水线，统一自主研究与精读/对比 Agent 已上线，后端全量 460 项测试、前端 36 项测试通过。本文记录当前边界、策略注册表、证据契约与 Agent 接入方式。
 
 ## 一、为什么先做策略层
 
@@ -130,7 +130,9 @@ text / doc_hash / doc_title / section_title / page / kind / score / metadata
 | `app/core/section_filters.py` | Method / Experiment / Gap / Survey 章节与表格元素判定 |
 | `app/core/hierarchical_retriever.py` | 章节/元素 predicate 过滤、论文枚举、章节/元素记录枚举、综述/空白结构化扫描 |
 | `app/services/reading_agent.py` | 真实章节读取、表格/图片读取、章节角色判定、结构化精读笔记 |
-| `app/services/comparison_agent.py` | 每篇 × 每维证据抽取、`supported / not_reported / conflict` 矩阵、确定性综合结论 |
+| `app/services/comparison_agent.py` | 每篇 × 每维证据抽取、`supported / not_reported / conflict` 矩阵、流式综合结论 |
+| `app/services/comparison_agent_agentic.py` | 多轮工具循环对比 Agent（自主读取章节与表格对比） |
+| `app/services/research_agent.py` | 统一自主研究 Agent（7 个工具循环取证、多论文均衡配额召回与 `open_paper` 联动） |
 | `app/api/routes/agent_routes.py` | 精读/对比 Agent REST 入口与参数校验 |
 | `tests/test_retrieval_strategies.py` | 策略选择、证据契约、定向重检、并行检索测试 |
 | `tests/test_reading_agent.py` | 章节角色、章节/表格读取、精读笔记与页码引用测试 |
@@ -156,46 +158,30 @@ text / doc_hash / doc_title / section_title / page / kind / score / metadata
 - **质量闸门分类**：`_final_feedback` 先逐条审计引文（能否在对应章节定位、失败的是哪几句），再按用户点名的小节/附录、claim 引用的未读 `Eq./Table/Section`、模块覆盖依次检查，返回 `(类别, 理由)`。类别为 `protocol / quote / requested / ref`（硬错误：最后一步仍延长补证）或 `coverage`（软问题：按当前版本收束）。理由会写出失败引文样例，并区分“引文提交了但对不上”和“根本没引用”，模型不会被误导去重读同一节。点名解析由 `requested_targets` 统一实现，预读/增量提醒、闸门、归纳约束三处共用；“简化目标是否被引文支撑”等论文专属检查以 `SECTION_CONTENT_CHECKS` 数据表驱动。
 - **归纳约束与去重**：`_summarize(..., required=[...])` 把用户点名的小节写进归纳提示；`_ensure_requested_in_summary` 只在归纳既没覆盖 claim 内容、也没引用同一证据编号时才追加，避免重复段落。
 - **章节正文剥离表格**：索引构建时章节级记录只拼散文分块（表格/图片仍在元素级），整节只有表格时保留；`DocumentReader` 读取层对老索引按表格元素文本做二次剥离。`search` 在正文无命中时会到表格元素里找并提示用 `read_table`。
-- **进度、缓存与回退**：问答页精读在工作线程执行，每个工具调用推一帧 `{"type":"progress"}`（“正在精读 3.4 Simplified training objective”），前端在等待首字时显示；结果按 `doc_hash + 归一化问题 + mode` 缓存 30 分钟（`reading_cache`，重建/删除索引时失效），命中时响应体带 `cached=true`。自主精读抛 `ValueError/KeyError` 时回退经典流水线并在回答开头标注“已切换为快速精读模式”，结果里带 `fallback_reason`。
+- **进度、缓存与快速失败**：问答页精读在工作线程执行，每个工具调用推一帧 `{"type":"progress"}`（“正在精读 3.4 Simplified training objective”），前端在等待首字时显示；结果按 `doc_hash + 归一化问题 + mode` 缓存 30 分钟（`reading_cache`，重建/删除索引时失效），命中时响应体带 `cached=true`。模型遇到致命失效（`LLM_FATAL` / 401 / 402 / 429 / 断连）时直接快速报错终止，不再切换离线“原文摘录模式”或回退其他链路空转。
 
-### 对比 Agent
+### 对比 Agent 与统一自主研究 Agent
 
-- 入口：`POST /api/agents/comparison`，参数 `doc_ids / aspects / question / max_chars_per_section`；支持 2–5 篇。
-- 维度：`problem / method / data / metric / result / limitation`，可单独筛选。
-- 每篇 × 每维从真实章节与实验表格抽取原文；单元格状态：
-  - `supported`：至少一条直接证据；
-  - `not_reported`：当前索引中没有直接证据；
-  - `conflict`：该文献内部同一维度出现方向相反的独立证据。
-- 行级状态区分 `supported / partial / insufficient / conflict`；`result` 维度额外做跨文献方向比较，一篇正向、另一篇负向时写入 `conflict_aspects`，不与单元格内部的 `conflict` 混用。
-- `question` 命中维度标签或关键词时，相关维度排到默认顺序前面，并写入综合结论的“本次关注”。
-- 输出 `rows` 矩阵、`coverage`、`coverage_ratio`、`evidence_count`、`missing_cells`、`conflict_cells`、`conflict_aspects`、`supported_aspects`、`synthesis_markdown`；综合结论只拼接已抽到的原文证据，不用模型常识补写。
-- `GET /api/agents/aspects` 返回维度键与中文标签，供前端或调试使用。
+- **对比 Agent（`ComparisonAgent` / `AgenticComparisonAgent`）**：入口 `POST /api/agents/comparison`（支持 2–5 篇，维度 `problem / method / data / metric / result / limitation`）；优先走 `AgenticComparisonAgent` 多轮工具循环对比，非致命异常时回退六维证据矩阵 + 流式 LLM 综合。
+- **统一自主研究 Agent（`UnifiedResearchAgent`）**：问答页智能研究模式的主引擎，向 LLM 暴露 7 个工具（`list_papers` / `search_corpus` / `get_paper_outline` / `read_sections` / `read_table` / `search_personal_kb` / `open_paper`）。在勾选 2–5 篇论文时自动按论文分篇配额检索，防止单篇文献占满上下文；支持调用 `open_paper` 下发 `ui_action` 事件自动打开右侧多标签 PDF 原文预览。
 
 ## 七、当前边界
 
-- 已接入编排图，但证据报告尚未透传到 SSE / 前端；当前只写结构化日志与 `last_evidence_report`。
 - 跨文献对比单轮最多处理 5 篇，避免全库并行导致延迟失控。
 - `survey_lineage` 依赖 paper 层记录；paper 层缺失时退化为只扫描综述型章节，不回到普通事实检索。
 - `gap_analysis` 只扫描局限/未来工作/讨论/结论章节；这些章节缺失时返回空并触发证据槽位重检，而不是用普通事实证据填充。
-- `follow_up` 需要 `qa_graph` 把最近历史传入检索服务；没有历史时按普通事实检索执行。
-- 单篇精读不再占用独立页面：在问答页选中一篇文献后说「请精读这篇论文」即可，`chat_routes` 识别精读意图并只对单篇范围生效，`chat_service.stream_events` 以 `intent=reading / retrieval_mode=reading` 的 `start / delta / done` 帧把结果写回当前会话。回答格式与常规问答一致：Markdown 四模块正文（`[n]` 编号）+「回答引用内容」引用清单（右侧抽屉查看原文）+ `FIGURES` 文献配图；不带表格原文折叠区、执行轨迹或证据原文折叠条。
-- 前端 `#/agents` 页已收窄为「文献对比」：导航与页标题均为文献对比，只保留 2–5 篇 × 六维证据矩阵（单元格可展开原文证据）；精读入口从该页移除。对比结论仍是抽取式拼接，不做模型润色。
+- `follow_up` 需要 `qa_graph` 把最近历史传入检索服务；没有历史时按普通事实检索执行；单篇代词追问由路由层拦截并保留在单篇问答链路，不误触发多文献对比。
+- 精读与对比统一收口在问答页执行（不再维护独立的 `#/agents` 前端页面）；`chat_service.stream_events` 通过 `start / progress / delta / ui_action / done` 帧实时输出思维轨迹、来源、配图与界面预览动作。
 - 精读与对比只使用当前 Chroma 章节/元素索引；章节解析或表格元素缺失时，对应类别会明确标记为 `not_reported` / `missing_notes`。
 - 选题创新 Agent 尚未实现。
-- 现有评测集只有 40 题（20 概述 + 20 事实），尚未覆盖策略路由准确率、对比、表格、多轮追问。
 
 ## 八、下一阶段
 
-1. **P1.5：把证据报告接入生成与 SSE**  
-   `done` 增加 `strategy_id / sufficiency / missing_slots / evidence_sufficient`；证据不足时生成侧提示边界，而不是静默回答。
-
-2. **P2.5：精读进问答、对比留在 Agent 页（已完成）**  
-   问答页识别「精读」意图并直接调用工具循环精读，回答按常规问答格式流式写回会话（正文 + 引用来源 + 配图）；`#/agents` 收敛为「文献对比」，只渲染 2–5 篇 × 六维证据矩阵，单元格区分有证据 / 未报告 / 内部冲突，点击展开原文证据与章节页码，跨文献冲突单独提示，综合结论按 Markdown 渲染并可复制。
-3. **P2.6：对比 Agent 也改为多轮工具循环（未开始）**  
-   复用精读的前缀/增量消息机制、引文校验与预算台账，让模型自行决定跨文献读哪些章节，替换当前的按维度固定抽取。
-
-4. **P3：选题 / 创新 Agent**  
+1. **P1.5：把证据报告接入生成与 SSE（已完成）**  
+   `done` 帧与轨迹展示已透传策略名、充分度、补证状态与可溯源来源；拒答与无关配图均已拦截过滤。
+2. **P2.5 / P2.6：统一自主研究与多轮工具循环对比（已完成）**  
+   问答页已通过 `UnifiedResearchAgent` 与 `AgenticComparisonAgent` 实现多轮自主工具循环取证与流式自然作答。
+3. **P3：选题 / 创新 Agent**  
    检索 limitations、future work、矛盾结论与低频组合，输出假设卡：空白证据、为什么现在可以做、可验证预测、风险、需补读文献；必须保留人工审核。
-
-5. **P0.5：补评测集**  
-   在 40 题基础上增加对比、表格、多轮追问子集；按策略分别统计 `strategy_routing_accuracy`、`context_precision`、`context_recall`、`retry_gain`。
+4. **P0.5：持续扩充评测集**  
+   在现有 `scripts/eval_rag.py` 与端到端 7 大对话场景基础上，持续补充长文多跳、表格跨页对比与多轮追问评测用例。

@@ -11,13 +11,12 @@ from typing import Any
 from langchain_core.language_models import BaseChatModel
 from loguru import logger
 
-from app.core.local_llm_wrapper import LocalHFChatModel
+from app.core.llm_adapter import LlmSpec, default_llm_registry
 from app.core.rag_defaults import (
     API_GENERATE_MODEL_TYPES,
     API_KEY_ENV_NAMES,
     DEFAULT_API_BASE_URL,
     DEFAULT_API_MODEL_NAME,
-    DEFAULT_API_PROTOCOL,
     DEFAULT_API_TIMEOUT,
     DEFAULT_API_VERSION,
     DEFAULT_CONTEXT_LEN,
@@ -57,6 +56,8 @@ def create_llm(
     max_new_tokens: int = DEFAULT_MAX_NEW_TOKENS,
     temperature: float = DEFAULT_TEMPERATURE,
     context_len: int = DEFAULT_CONTEXT_LEN,
+    thinking_enabled: bool | None = None,
+    reasoning_effort: str | None = None,
 ) -> BaseChatModel:
     """根据配置返回 LangChain Chat 模型实例。
 
@@ -82,51 +83,25 @@ def create_llm(
     Raises:
         ValueError: API 模式但未提供 API key
     """
-    normalized_type = (gen_model_type or "").strip().lower()
-
-    if normalized_type == "ollama":
-        return _create_ollama_llm(
-            model_name=gen_model_name_or_path,
-            ollama_host=ollama_host,
-            temperature=temperature,
-        )
-
-    if _is_api_model_type(normalized_type):
-        protocol = (api_protocol or DEFAULT_API_PROTOCOL).strip().lower()
-        if protocol == "anthropic":
-            return _create_anthropic_llm(
-                model_name=gen_model_name_or_path,
-                api_key=api_key,
-                api_base_url=api_base_url,
-                api_timeout=api_timeout,
-                api_version=api_version,
-                temperature=temperature,
-            )
-        return _create_openai_llm(
-            model_name=gen_model_name_or_path,
-            api_key=api_key,
-            api_base_url=api_base_url,
-            api_timeout=api_timeout,
-            temperature=temperature,
-        )
-
-    # 本地 HuggingFace 模型
-    if gen_model is not None and tokenizer is not None:
-        return LocalHFChatModel(
-            model=gen_model,
-            tokenizer=tokenizer,
-            device=device,
-            max_new_tokens=max_new_tokens,
-            temperature=temperature,
-            context_len=context_len,
-        )
-
-    logger.warning(f"模型类型 {normalized_type} 未提供有效的本地模型，回退到 Ollama")
-    return _create_ollama_llm(
-        model_name=gen_model_name_or_path,
+    spec = LlmSpec(
+        gen_model_type=gen_model_type,
+        gen_model_name_or_path=gen_model_name_or_path,
         ollama_host=ollama_host,
+        api_base_url=api_base_url,
+        api_key=api_key,
+        api_protocol=api_protocol,
+        api_timeout=api_timeout,
+        api_version=api_version,
+        device=device,
+        gen_model=gen_model,
+        tokenizer=tokenizer,
+        max_new_tokens=max_new_tokens,
         temperature=temperature,
+        context_len=context_len,
+        thinking_enabled=thinking_enabled,
+        reasoning_effort=reasoning_effort,
     )
+    return default_llm_registry.create_chat_model(spec)
 
 
 def _create_ollama_llm(
@@ -151,6 +126,7 @@ def _create_openai_llm(
     api_base_url: str | None,
     api_timeout: int,
     temperature: float,
+    extra_body: dict[str, Any] | None = None,
 ) -> BaseChatModel:
     from langchain_openai import ChatOpenAI
 
@@ -168,14 +144,17 @@ def _create_openai_llm(
         or DEFAULT_API_BASE_URL
     )
     logger.info(f"Using ChatOpenAI: {resolved_model} via {resolved_base_url}")
-    return ChatOpenAI(
-        model=resolved_model,
-        base_url=resolved_base_url,
-        api_key=resolved_key,
-        temperature=temperature,
-        timeout=api_timeout,
-        streaming=True,
-    )
+    kwargs: dict[str, Any] = {
+        "model": resolved_model,
+        "base_url": resolved_base_url,
+        "api_key": resolved_key,
+        "temperature": temperature,
+        "timeout": api_timeout,
+        "streaming": True,
+    }
+    if extra_body:
+        kwargs["extra_body"] = extra_body
+    return ChatOpenAI(**kwargs)
 
 
 def _create_anthropic_llm(
@@ -227,3 +206,27 @@ def bind_llm_temperature(llm: Any, temperature: float = 0.1) -> Any:
         except Exception:
             return llm
     return llm
+
+
+_FATAL_LLM_ERROR_TOKENS = (
+    "401",
+    "402",
+    "403",
+    "404",
+    "insufficient_balance",
+    "insufficient balance",
+    "invalid_api_key",
+    "invalid api key",
+    "authentication",
+    "unauthorized",
+    "model_not_found",
+)
+
+
+def is_fatal_llm_error(exc: Exception) -> bool:
+    """鉴权/余额/模型不存在等不可通过重试恢复的错误判断。"""
+    status_code = getattr(exc, "status_code", None)
+    if isinstance(status_code, int) and status_code in {400, 401, 402, 403, 404}:
+        return True
+    lowered = str(exc or "").lower()
+    return any(token in lowered for token in _FATAL_LLM_ERROR_TOKENS)

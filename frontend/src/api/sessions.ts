@@ -9,9 +9,30 @@ import type {
 } from "../types";
 import { getJson, sendForm, sendJson } from "./http";
 
-export async function listSessions(): Promise<SessionItem[]> {
-  const data = await getJson<{ sessions: SessionItem[] }>("/api/sessions");
-  return data.sessions ?? [];
+export type SessionArchiveFilter = "false" | "true" | "all";
+
+export interface SessionListResponse {
+  sessions: SessionItem[];
+  archived_count: number;
+}
+
+export async function fetchSessions(
+  archived: SessionArchiveFilter = "false",
+): Promise<SessionListResponse> {
+  const data = await getJson<{ sessions?: SessionItem[]; archived_count?: number }>(
+    `/api/sessions?archived=${archived}`,
+  );
+  return {
+    sessions: data.sessions ?? [],
+    archived_count: Number(data.archived_count ?? 0),
+  };
+}
+
+export async function listSessions(
+  archived: SessionArchiveFilter = "false",
+): Promise<SessionItem[]> {
+  const data = await fetchSessions(archived);
+  return data.sessions;
 }
 
 export async function createSession(): Promise<string> {
@@ -88,5 +109,19 @@ export async function batchDeleteSessions(
 ): Promise<{ deleted_count: number; deleted_ids: string[] }> {
   return await sendJson("/api/sessions/batch-delete", "POST", {
     session_ids: sessionIds,
+  });
+}
+
+export async function archiveSession(sessionId: string, archived: boolean): Promise<void> {
+  await sendJson(`/api/sessions/${sessionId}/archive`, "PATCH", { archived });
+}
+
+export async function batchArchiveSessions(
+  sessionIds: string[],
+  archived: boolean,
+): Promise<{ updated_count: number; updated_ids: string[] }> {
+  return await sendJson("/api/sessions/batch-archive", "POST", {
+    session_ids: sessionIds,
+    archived,
   });
 }

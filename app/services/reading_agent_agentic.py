@@ -23,7 +23,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from loguru import logger
 
-from app.core.llm_factory import bind_llm_temperature
+from app.core.llm_factory import bind_llm_temperature, is_fatal_llm_error
 from app.services.reading_agent import (
     DocumentReader,
     ReadingAgent,
@@ -33,15 +33,10 @@ from app.services.reading_agent import (
     _parse_json_object,
     format_llm_error_hint,
 )
-from app.services.reading_agent_gates import (  # noqa: F401 - 转发导出，旧导入路径保持可用
-    APPENDIX_TITLE_KEYS as APPENDIX_TITLE_KEYS,
-)
-from app.services.reading_agent_gates import (
-    FORMULA_MARKERS as FORMULA_MARKERS,
-)
 from app.services.reading_agent_gates import (
     GATE_KIND_LABELS,
     HARD_GATE_KINDS,
+    _norm,
     _section_display,
     _section_label,
     ensure_requested_in_summary,
@@ -50,24 +45,8 @@ from app.services.reading_agent_gates import (
     locate,
     requested_targets,
 )
-from app.services.reading_agent_gates import (
-    SECTION_CONTENT_CHECKS as SECTION_CONTENT_CHECKS,
-)
-from app.services.reading_agent_gates import (
-    _extract_refs as _extract_refs,
-)
-from app.services.reading_agent_gates import (
-    _mostly_covered as _mostly_covered,
-)
-from app.services.reading_agent_gates import (
-    _norm as _norm,
-)
-from app.services.reading_agent_gates import (
-    formula_tokens as formula_tokens,
-)
-from app.services.reading_agent_prompts import (  # noqa: F401 - 转发导出，旧导入路径保持可用
+from app.services.reading_agent_prompts import (
     CATEGORY_LABELS,
-    CATEGORY_SECTION_HINTS,
     DEFAULT_ORDER,
     FULL_TEXT_MAX_CHARS,
     FULL_TEXT_MAX_SECTIONS,
@@ -80,36 +59,10 @@ from app.services.reading_agent_prompts import (  # noqa: F401 - 转发导出，
     READ_LIMIT,
     SYSTEM_PROMPT,
 )
-from app.services.reading_agent_prompts import (
-    TOOL_GUIDE as TOOL_GUIDE,
-)
 from app.services.reading_agent_session import _ReadingSession
 from app.services.reading_cache import reading_memory_cache
 
 LLM_FATAL_PREFIX = "LLM_FATAL: "
-
-_FATAL_LLM_ERROR_TOKENS = (
-    "401",
-    "402",
-    "403",
-    "404",
-    "insufficient_balance",
-    "insufficient balance",
-    "invalid_api_key",
-    "invalid api key",
-    "authentication",
-    "unauthorized",
-    "model_not_found",
-)
-
-
-def _is_fatal_llm_error(exc: Exception) -> bool:
-    """鉴权/余额/模型不存在等不可通过重试恢复的错误，应立即快速失败并回退。"""
-    status_code = getattr(exc, "status_code", None)
-    if isinstance(status_code, int) and status_code in {400, 401, 402, 403, 404}:
-        return True
-    lowered = str(exc or "").lower()
-    return any(token in lowered for token in _FATAL_LLM_ERROR_TOKENS)
 
 
 class AgenticReadingAgent:
@@ -234,7 +187,7 @@ class AgenticReadingAgent:
                 raw = _message_text(response)
             except Exception as exc:
                 # 鉴权、余额不足、模型不存在等错误重试无意义，立即中断以便路由快速回退。
-                if _is_fatal_llm_error(exc):
+                if is_fatal_llm_error(exc):
                     fatal_error = format_llm_error_hint(exc)
                     logger.warning(f"工具循环精读遇到不可恢复的模型错误，立即中止：{exc}")
                     break
@@ -403,9 +356,7 @@ class AgenticReadingAgent:
             return False
         if "附录" in text or "appendix" in text.lower():
             return False
-        if any(key in text for key in ("逐节", "按章节", "每一节")):
-            return False
-        return True
+        return not any(key in text for key in ("逐节", "按章节", "每一节"))
 
     def _run_full_text(
         self,
@@ -440,7 +391,7 @@ class AgenticReadingAgent:
                 raw = _message_text(response)
             except Exception as exc:
                 logger.warning(f"全文模式调用失败：{exc}")
-                if _is_fatal_llm_error(exc):
+                if is_fatal_llm_error(exc):
                     raise ValueError(f"{LLM_FATAL_PREFIX}{format_llm_error_hint(exc)}") from exc
                 return None
             payload = _parse_json_object(raw)
